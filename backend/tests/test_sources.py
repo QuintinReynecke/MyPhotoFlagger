@@ -193,3 +193,44 @@ def test_a_builtin_cannot_be_deleted_out_of_the_list(client, roster):
     assert body["deleted"] is True
     still_there = next(site for site in body["sites"] if site["key"] == "instagram")
     assert still_there["enabled"] is False
+
+
+def test_site_row_says_how_many_posts_the_walk_covered():
+    database.restore_default_sites()
+    pinterest = next(row for row in database.list_sites() if row["key"] == "pinterest")
+    sources.record_outcome(
+        {
+            "site_id": pinterest["id"],
+            "url": pinterest["url"],
+            "platform": "pinterest",
+            "status": "ok",
+            "images": 300,
+            "walked": 300,
+            "walk_total": 364,
+            "matches": 0,
+        }
+    )
+
+    row = next(item for item in sources.list_sites() if item["id"] == pinterest["id"])
+    assert row["last_walked"] == 300
+    assert row["last_walk_total"] == 364
+    assert row["status_detail"] == "300 images checked from 300 posts of ~364 walked"
+
+
+def test_site_row_without_a_walk_keeps_the_simple_image_count():
+    database.restore_default_sites()
+    blog = next(row for row in database.list_sites() if row["key"] == "youtube")
+    sources.record_outcome(
+        {
+            "site_id": blog["id"],
+            "url": blog["url"],
+            "platform": "youtube",
+            "status": "ok",
+            "images": 12,
+            "matches": 1,
+        }
+    )
+
+    row = next(item for item in sources.list_sites() if item["id"] == blog["id"])
+    assert row["last_walked"] == 0
+    assert row["status_detail"] == "12 photos checked"

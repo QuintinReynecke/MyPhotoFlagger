@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 
 import browser as browser_module
 import database
+import deepwalk
 import paths
 import platforms
 import sources
@@ -166,6 +167,37 @@ _IMAGE_SCRIPT = r"""
 IMAGE_HARVEST_JS = _IMAGE_SCRIPT
 
 
+class _PostScreenshotPage:
+    """Opens the post page only when a finding needs a screenshot.
+
+    A feed walk checks dozens of images that mostly do not match. Opening a
+    browser page for every one of them would be slow and rude, so the page is
+    fetched lazily, at the moment evidence is captured.
+    """
+
+    def __init__(self, context: Any, url: str, log: Any) -> None:
+        self.context = context
+        self.url = url
+        self.log = log
+
+    def screenshot(
+        self, *, path: str, full_page: bool = True, timeout: int = 30_000
+    ) -> None:
+        page = self.context.new_page()
+        try:
+            page.goto(self.url, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
+            try:
+                page.wait_for_load_state("load", timeout=8_000)
+            except Exception:
+                pass
+            page.screenshot(path=path, full_page=full_page, timeout=timeout)
+        finally:
+            try:
+                page.close()
+            except Exception:
+                pass
+
+
 class ScanStopped(Exception):
     """Raised internally when the parent presses Stop."""
 
@@ -297,6 +329,127 @@ class Scanner:
     # ------------------------------------------------------------------ #
     # One watchlist page
     # ------------------------------------------------------------------ #
+    def _walk_feed(
+        self,
+        context: Any,
+        entry: dict[str, Any],
+        platform: platforms.Platform,
+        label: str,
+    ) -> dict[str, Any]:
+        """Continue past page one: walk the public feed and check every still."""
+        url = entry.get("url") or ""
+        limit = int(self.settings.get("deep_walk_limit", 300))
+        cursor = database.get_cursor(url)
+        position = 0 if cursor.get("exhausted") else int(cursor.get("position") or 0)
+        cookies = browser_module.cookies_file(self.settings)
+        self.log(
+            "info",
+            f"{label}: walking the public feed from post {position + 1} "
+            f"(up to {limit}) — {platform.name}",
+        )
+        try:
+            walked = deepwalk.walk(
+                url,
+                platform_key=platform.key,
+                limit=limit,
+                offset=position,
+                cookies=cookies,
+            )
+        except Exception as exc:  # pragma: no cover - engine realities
+            self.log("warn", f"{label}: feed walk failed ({type(exc).__name__})")
+            return {
+                "checked": 0,
+                "found": 0,
+                "walked": 0,
+                "walk_total": None,
+                "note": "",
+            }
+        if walked.needs_session or not walked.items:
+            note = walked.summary()
+            self.log("info", f"{label}: {note}")
+            return {
+                "checked": 0,
+                "found": 0,
+                "walked": walked.posts_walked,
+                "walk_total": walked.posts_total,
+                "note": note,
+                "needs_session": walked.needs_session,
+            }
+
+        next_position = position + walked.posts_walked
+        exhausted = bool(walked.exhausted)
+        database.save_cursor(
+            url,
+            platform.key,
+            position=0 if exhausted else next_position,
+            exhausted=exhausted,
+        )
+        if exhausted:
+            self.log(
+                "info",
+                f"{label}: reached the end of the feed — the next scan starts "
+                "from the newest post again.",
+            )
+        else:
+            self.log(
+                "info",
+                f"{label}: feed continues at post {next_position + 1} next scan.",
+            )
+
+        cap = int(self.settings.get("max_images_per_page", 120))
+        face_budget = int(self.settings.get("max_faces_per_page", 60))
+        checked = 0
+        found = 0
+        for item in walked.items:
+            if self._stopped():
+                raise ScanStopped
+            if checked >= max(limit, cap):
+                break
+            snapshot = {
+                "pageUrl": item.post_url,
+                "title": item.title or "",
+                "domain": urlparse(item.post_url).netloc,
+                "images": [],
+            }
+            candidate = {
+                "url": item.image_url,
+                "w": item.width or 0,
+                "h": item.height or 0,
+            }
+            account = item.account or platform.name
+            checked += 1
+            result = self._process_image(
+                context,
+                candidate,
+                snapshot,
+                entry,
+                account,
+                None,
+                _PostScreenshotPage(context, item.post_url, self.log),
+                label,
+                face_budget,
+                {
+                    "platform": platform.key,
+                    "tier": "feed",
+                    "scan_url": url,
+                    "discovered_via": "feed walk",
+                },
+            )
+            if result is None:
+                continue
+            _, face_budget = result
+            found += 1
+        note = walked.summary()
+        self.log("info", f"{label}: {note}; {found} finding(s)")
+        return {
+            "checked": checked,
+            "found": found,
+            "walked": walked.posts_walked,
+            "walk_total": walked.posts_total,
+            "note": note,
+            "exhausted": exhausted,
+        }
+
     def _scan_entry(self, context: Any, entry: dict[str, Any]) -> dict[str, Any]:
         label = entry.get("label") or entry.get("url", "")
         entry_url = entry.get("url", "")
@@ -318,6 +471,7 @@ class Scanner:
         )
 
         status = "ok"
+        walk: dict[str, Any] = {}
         messages: list[str] = []
         checked = 0
         blocked_by_wall = False
@@ -327,6 +481,20 @@ class Scanner:
         failures = 0
         tier_counts: dict[str, int] = {}
         try:
+            if self.settings.get("deep_walk") and deepwalk.can_walk(
+                entry_url, platform.key
+            ):
+                walk = self._walk_feed(context, entry, platform, label)
+                checked += int(walk.get("checked") or 0)
+                if walk.get("note"):
+                    messages.append(walk["note"])
+                if int(walk.get("checked") or 0) >= 25:
+                    attempts = []
+                    self.log(
+                        "info",
+                        f"{label}: the feed walk covered this source, skipping the "
+                        "single-page view",
+                    )
             for index, attempt in enumerate(attempts):
                 if self._stopped():
                     raise ScanStopped
@@ -428,6 +596,8 @@ class Scanner:
             "platform_name": platform.name,
             "status": status,
             "images": checked,
+            "walked": walk.get("walked", 0),
+            "walk_total": walk.get("walk_total"),
             "note": " ".join(messages),
         }
 

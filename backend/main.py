@@ -350,6 +350,8 @@ class SettingsPatch(BaseModel):
     max_images_per_page: int | None = None
     max_faces_per_page: int | None = None
     scroll_steps: int | None = None
+    deep_walk: bool | None = None
+    deep_walk_limit: int | None = None
     page_delay_min: float | None = None
     page_delay_max: float | None = None
     use_own_session: bool | None = None

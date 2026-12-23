@@ -135,6 +135,8 @@ CREATE TABLE IF NOT EXISTS sites (
     last_message TEXT NOT NULL DEFAULT '',
     last_images INTEGER NOT NULL DEFAULT 0,
     last_findings INTEGER NOT NULL DEFAULT 0,
+    last_walked INTEGER NOT NULL DEFAULT 0,
+    last_walk_total INTEGER,
     created_at TEXT NOT NULL
 );
 
@@ -164,6 +166,16 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
+-- How far into a public feed each source has been walked, so the next scan
+-- continues deeper instead of re-reading the same first page forever.
+CREATE TABLE IF NOT EXISTS source_cursors (
+    url TEXT PRIMARY KEY,
+    platform TEXT NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0,
+    exhausted INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_matches_discovered ON matches(discovered_at DESC);
 CREATE INDEX IF NOT EXISTS idx_matches_status ON matches(status);
 CREATE INDEX IF NOT EXISTS idx_matches_vault ON matches(vault_photo_id);
@@ -182,6 +194,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "max_images_per_page": 120,
     "max_faces_per_page": 60,
     "scroll_steps": 8,
+    # Walk the whole public feed (TikTok/Pinterest/Reddit and, with your own
+    # session, Instagram/Facebook) instead of only what the first page renders.
+    "deep_walk": True,
+    "deep_walk_limit": 300,
     # Randomised delay window (seconds) between page visits.
     "page_delay_min": 1.0,
     "page_delay_max": 2.0,
@@ -281,6 +297,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
     additions = {
         "watchlist": (("platform", "TEXT NOT NULL DEFAULT ''"),),
         "vault_photos": (("ephemeral", "INTEGER NOT NULL DEFAULT 0"),),
+        "sites": (
+            ("last_walked", "INTEGER NOT NULL DEFAULT 0"),
+            ("last_walk_total", "INTEGER"),
+        ),
         "matches": (
             ("platform", "TEXT NOT NULL DEFAULT ''"),
             ("scan_url", "TEXT NOT NULL DEFAULT ''"),
@@ -401,6 +421,10 @@ def _validated_settings(raw: dict[str, Any]) -> dict[str, Any]:
         min(1000, max(1, int(raw.get("max_faces_per_page", 60))))
     )
     raw["scroll_steps"] = int(min(60, max(0, int(raw.get("scroll_steps", 8)))))
+    raw["deep_walk"] = bool(raw.get("deep_walk", True))
+    raw["deep_walk_limit"] = int(
+        min(2000, max(20, int(raw.get("deep_walk_limit", 300))))
+    )
     raw["page_delay_min"] = round(
         min(30.0, max(0.0, float(raw.get("page_delay_min", 1.0)))), 2
     )
@@ -758,6 +782,8 @@ SITE_FIELDS = (
     "last_status",
     "last_message",
     "last_images",
+    "last_walked",
+    "last_walk_total",
     "last_findings",
 )
 
@@ -1212,6 +1238,31 @@ def stats() -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 # Source health & tier learning
 # --------------------------------------------------------------------------- #
+def get_cursor(url: str) -> dict[str, Any]:
+    """Where the last walk of this feed stopped (0/False when never walked)."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM source_cursors WHERE url = ?", (url,)
+        ).fetchone()
+    return dict(row) if row else {"url": url, "position": 0, "exhausted": 0}
+
+
+def save_cursor(url: str, platform: str, *, position: int, exhausted: bool) -> None:
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO source_cursors (url, platform, position, exhausted, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(url) DO UPDATE SET
+                platform = excluded.platform,
+                position = excluded.position,
+                exhausted = excluded.exhausted,
+                updated_at = excluded.updated_at
+            """,
+            (url, platform, max(0, int(position)), 1 if exhausted else 0, utcnow()),
+        )
+
+
 def record_source_outcome(
     platform: str,
     *,

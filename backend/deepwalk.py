@@ -79,11 +79,15 @@ class WalkResult:
             return self.note or "This site only shows a stub without your own session."
         if self.error:
             return self.error
-        walked = f"{self.posts_walked} post{'' if self.posts_walked == 1 else 's'}"
+        posts = f"{self.posts_walked} post{'' if self.posts_walked == 1 else 's'}"
         if self.posts_total:
-            walked = f"{walked} of ~{self.posts_total}"
-        where = f" from post {self.offset + 1} on" if self.offset else ""
-        return f"{walked}{where} walked, {self.count} image(s) queued ({self.engine})"
+            posts = f"{self.posts_walked} of ~{self.posts_total} posts"
+        where = f" (continuing from post {self.offset + 1})" if self.offset else ""
+        end = ", end of feed reached" if self.exhausted else ""
+        return (
+            f"walked {posts}{where}{end} — {self.count} image(s) queued "
+            f"via {self.engine}"
+        )
 
 
 # --------------------------------------------------------------------------- #

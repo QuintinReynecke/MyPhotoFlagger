@@ -338,3 +338,131 @@ def test_image_cap_and_min_dimension_settings(site, vaulted_child):
         entry, settings_override={"max_images_per_page": 1, "min_image_dimension": 300}
     )
     assert runner.outcome.images_scanned <= 1
+
+
+# --------------------------------------------------------------------------- #
+# Feed walking. The discovery call is the one stub (it would hit the real
+# platform); downloading, hashing, face checks, evidence and cursors are real.
+# --------------------------------------------------------------------------- #
+def _walk_result(items, *, posts, total, exhausted, needs_session=False, note=""):
+    import deepwalk
+
+    result = deepwalk.WalkResult(
+        platform="pinterest",
+        engine="stub",
+        url="https://www.pinterest.com/someone/board/",
+        posts_walked=posts,
+        posts_total=total,
+        exhausted=exhausted,
+        needs_session=needs_session,
+        note=note,
+    )
+    result.items = list(items)
+    return result
+
+
+def _walking_scan(entry, monkeypatch, walk, *, limit=50):
+    import deepwalk
+
+    monkeypatch.setattr(deepwalk, "can_walk", lambda *a, **k: True)
+    monkeypatch.setattr(deepwalk, "walk", lambda *a, **k: walk)
+    logs: list[tuple[str, str]] = []
+    settings = {
+        **database.get_settings(),
+        "page_delay_min": 0,
+        "page_delay_max": 0,
+        "scroll_steps": 0,
+        "deep_walk": True,
+        "deep_walk_limit": limit,
+    }
+    runner = scanner.Scanner(
+        settings=settings,
+        vault_index=database.vault_index(),
+        scan_id=database.create_scan(1),
+        log=lambda level, message: logs.append((level, message)),
+        stop_event=threading.Event(),
+    )
+    return runner, logs, runner.run([entry])
+
+
+def test_feed_walk_checks_enumerated_images_and_records_how_far_it_went(
+    site, vaulted_child, monkeypatch
+):
+    import deepwalk
+
+    items = [
+        deepwalk.WalkItem(
+            image_url=f"{site}/photos/{'leak_edited.jpg' if index == 0 else 'other_child.jpg'}",
+            post_url=f"{site}/pin/{index}",
+            account="Board Owner",
+            title=f"Pin {index}",
+        )
+        for index in range(25)
+    ]
+    entry = database.add_watchlist_entry("Somebody's board", f"{site}/board")
+    _runner, logs, outcome = _walking_scan(
+        entry,
+        monkeypatch,
+        _walk_result(items, posts=25, total=40, exhausted=False),
+    )
+
+    assert outcome.images_scanned == 25
+    assert outcome.matches_found == 1
+    found = database.list_matches(status="all")[0]
+    assert found["image_url"].endswith("leak_edited.jpg")
+    assert found["page_url"].endswith("/pin/0")
+    assert found["account_name"] == "Board Owner"
+    assert found["capture_tier"] == "feed"
+    assert found["discovered_via"] == "feed walk"
+    assert paths.from_rel(found["screenshot_rel"]).exists()
+    assert database.get_cursor(entry["url"])["position"] == 25
+    stored = database.get_watchlist_entry(entry["id"])
+    assert "walked 25 of ~40 posts" in stored["last_scan_message"]
+    assert any("skipping the single-page view" in message for _, message in logs)
+
+
+def test_feed_walk_that_reaches_the_end_restarts_from_the_newest_post(
+    site, vaulted_child, monkeypatch
+):
+    import deepwalk
+
+    items = [
+        deepwalk.WalkItem(
+            image_url=f"{site}/photos/other_child.jpg",
+            post_url=f"{site}/pin/{index}",
+            account="Board Owner",
+        )
+        for index in range(25)
+    ]
+    entry = database.add_watchlist_entry("Big board", f"{site}/big-board")
+    _, logs, _ = _walking_scan(
+        entry,
+        monkeypatch,
+        _walk_result(items, posts=25, total=25, exhausted=True),
+    )
+
+    cursor = database.get_cursor(entry["url"])
+    assert cursor["position"] == 0, "an exhausted feed restarts from the newest post"
+    assert cursor["exhausted"] == 1
+    assert any("end of feed reached" in message for _, message in logs)
+
+
+def test_feed_walk_without_a_reachable_feed_still_scans_the_page(
+    site, vaulted_child, monkeypatch
+):
+    entry = database.add_watchlist_entry("Public profile", f"{site}/index.html")
+    _, logs, outcome = _walking_scan(
+        entry,
+        monkeypatch,
+        _walk_result(
+            [],
+            posts=0,
+            total=None,
+            exhausted=False,
+            needs_session=True,
+            note="This site only shows a stub without your own session.",
+        ),
+    )
+
+    assert outcome.matches_found >= 3, "the page view must still run"
+    assert any("stub without your own session" in message for _, message in logs)

@@ -470,3 +470,45 @@ def test_clearing_can_keep_the_verified_leaks(client):
         m["status"] for m in client.get("/api/matches?status=all").json()["matches"]
     ]
     assert statuses == ["verified"]
+
+
+def test_deep_walk_settings_round_trip_and_have_sane_limits(client):
+    response = client.put(
+        "/api/settings", json={"deep_walk": False, "deep_walk_limit": 5000}
+    )
+    assert response.status_code == 200
+    settings = response.json()
+    assert settings["deep_walk"] is False
+    assert settings["deep_walk_limit"] == 2000, "the limit is clamped to something sane"
+
+    settings = client.put("/api/settings", json={"deep_walk": True}).json()
+    assert settings["deep_walk"] is True
+
+
+def test_sites_payload_carries_how_far_each_walk_reached(client):
+    client.post("/api/sites/restore-defaults")
+    import database
+    import sources
+
+    pinterest = next(row for row in database.list_sites() if row["key"] == "pinterest")
+    sources.record_outcome(
+        {
+            "site_id": pinterest["id"],
+            "url": pinterest["url"],
+            "platform": "pinterest",
+            "status": "ok",
+            "images": 120,
+            "walked": 300,
+            "walk_total": 364,
+            "matches": 0,
+        }
+    )
+
+    row = next(
+        item
+        for item in client.get("/api/sites").json()["sites"]
+        if item["key"] == "pinterest"
+    )
+    assert row["last_walked"] == 300
+    assert row["last_walk_total"] == 364
+    assert "300 posts of ~364" in row["status_detail"]

@@ -44,6 +44,14 @@ def _internet_status(consent: bool) -> str:
     return "ready" if consent else "needs_permission"
 
 
+def _coverage_detail(images: int, walked: int, total: int | None) -> str:
+    """Say how deep the scan reached, not just how many images it saw."""
+    posts = f"{walked} post{'' if walked == 1 else 's'}"
+    if total:
+        posts += f" of ~{int(total)}"
+    return f"{images} image{'' if images == 1 else 's'} checked from {posts} walked"
+
+
 def _status_key(row: dict[str, Any], consent: bool) -> str:
     if row.get("kind") == "internet":
         return _internet_status(consent)
@@ -71,6 +79,12 @@ def list_sites() -> list[dict[str, Any]]:
         if not enabled:
             detail = "Switched off — not checked"
             healthy = False
+        elif key == "connected" and int(row.get("last_walked") or 0):
+            detail = _coverage_detail(
+                int(row.get("last_images") or 0),
+                int(row.get("last_walked") or 0),
+                row.get("last_walk_total"),
+            )
         report.append(
             {
                 "id": int(row["id"]),
@@ -87,6 +101,10 @@ def list_sites() -> list[dict[str, Any]]:
                 "healthy": healthy,
                 "last_checked_at": row.get("last_checked_at"),
                 "last_images": int(row.get("last_images") or 0),
+                "last_walked": int(row.get("last_walked") or 0),
+                "last_walk_total": (
+                    int(row["last_walk_total"]) if row.get("last_walk_total") else None
+                ),
                 "last_findings": int(row.get("last_findings") or 0),
             }
         )
@@ -299,6 +317,10 @@ def record_outcome(source: dict[str, Any]) -> None:
         last_message=str(source.get("note") or ""),
         last_images=int(source.get("images") or 0),
         last_findings=int(source.get("matches") or 0),
+        last_walked=int(source.get("walked") or 0),
+        last_walk_total=(
+            int(source["walk_total"]) if source.get("walk_total") else None
+        ),
     )
 
 
