@@ -18,5 +18,8 @@ frontend/dist/
 data/*
 !data/.gitkeep
 
+# Downloaded browser build (re-downloadable, ~130 MB)
+.playwright-browsers/
+
 # Local env overrides
 .env

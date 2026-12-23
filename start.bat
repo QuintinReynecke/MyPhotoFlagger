@@ -23,6 +23,8 @@ if not exist ".venv\Scripts\python.exe" (
   )
 )
 set PY=.venv\Scripts\python.exe
+rem Keep the Chromium download beside the app so a cache cleanup cannot delete it.
+if "%PLAYWRIGHT_BROWSERS_PATH%"=="" set PLAYWRIGHT_BROWSERS_PATH=%CD%\.playwright-browsers
 
 echo.
 echo [2/5] Installing backend dependencies ^(first run takes a few minutes^)

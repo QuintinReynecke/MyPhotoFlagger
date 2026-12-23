@@ -148,6 +148,11 @@ Flow: `POST /api/discover` → `DiscoveryManager` (thread) → engines propose p
   reports `metrics.unseen_photo` (the bundled 1863/1860 pair) even when the vault is full, because a
   vault copy alone cannot answer "will it find my child in a new photo?". Keep that metric when
   editing the face step.
+- **The Chromium build is pinned to `.playwright-browsers/` in the project root** (`paths.py`
+  sets `PLAYWRIGHT_BROWSERS_PATH` at import, `start.sh`/`start.bat` export it). It used to live in
+  `~/.cache/ms-playwright`, where any cache cleanup silently deleted it and every scan died. Keep
+  that path when installing by hand: `PLAYWRIGHT_BROWSERS_PATH="$PWD/.playwright-browsers" python
+  -m playwright install chromium`.
 - **The Chromium build can vanish without the code changing.** `/api/health` carries
   `chromium.installed` (probed via `browser.chromium_status`, cached 60 s, refreshed after a
   download), and `POST /api/browser/install` runs `sys.executable -m playwright install chromium`
@@ -157,6 +162,13 @@ Flow: `POST /api/discover` → `DiscoveryManager` (thread) → engines propose p
 - **Never run a verification scan against the live `data/` directory.** Every scan starts clean
   (`session.clear_earlier_findings`), so a test scan deletes the parent's pending findings. Point
   `KIDGUARD_DATA_DIR` at a temp dir and start a second server on another port instead.
+- **One picture at several widths is one finding.** `database.normalize_media_url` strips size
+  tokens (`250px-`, `236x`, `280x280_RS`, `w_500`) before comparing, because pages serve the same
+  photo at several widths and a live Wikipedia scan otherwise reported the same picture three
+  times. Genuinely different paths still differ.
+- **Statues and masks match faces.** A live scan of a Wikipedia article flagged a photograph of a
+  statue of the reference person at 48.5%. No cheap signal separates a sculpted face from a real
+  one, so this stays a documented limit: confidence is shown and **False positive** hides it.
 - **Match dedupe** is keyed on `(vault_photo_id, page_url)` plus a query-stripped image URL
   (`database.normalize_media_url`) because CDN tokens rotate — otherwise every re-scan of a TikTok
   or Facebook post duplicates the finding. Dismissed findings are skipped by `is_dismissed`.

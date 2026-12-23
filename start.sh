@@ -5,6 +5,8 @@ set -u
 cd "$(dirname "$0")" || exit 1
 
 PORT="${PORT:-8000}"
+# Keep the Chromium download beside the app so a cache cleanup cannot delete it.
+export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$PWD/.playwright-browsers}"
 PYTHON_BIN="${PYTHON:-python3}"
 SKIP_BROWSER="${SKIP_BROWSER:-0}"
 

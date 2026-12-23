@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import sqlite3
 from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
@@ -1073,16 +1074,23 @@ def list_matches(
     return [dict(row) for row in rows]
 
 
-def normalize_media_url(url: str) -> str:
-    """CDN links (TikTok/Instagram/Facebook) carry rotating signature params.
+_SIZE_TOKEN = re.compile(
+    r"(?<=/)(?:\d+px|\d+x(?:\d+)?(?:_[A-Za-z]+)?|[wh]_(?:\d+))(?:-|/|_|\.)"
+)
 
-    Comparing the path only keeps re-scans of the same post from creating
-    duplicate findings every time the CDN hands out a fresh token.
+
+def normalize_media_url(url: str) -> str:
+    """Reduce an image URL to "the same picture", not the same bytes.
+
+    CDN links (TikTok/Instagram/Facebook) carry rotating signature params, and
+    one page usually offers the same photo at several widths. Comparing the path
+    with the size token removed keeps both cases from stacking duplicate
+    findings, while genuinely different pictures stay different.
     """
     parsed = urlparse(url or "")
     if not parsed.scheme:
         return (url or "").split("?")[0].split("#")[0]
-    return f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+    return _SIZE_TOKEN.sub("", f"{parsed.scheme}://{parsed.netloc}{parsed.path}")
 
 
 def _same_author(row: dict[str, Any], account_name: str | None) -> bool:

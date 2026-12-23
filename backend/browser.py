@@ -15,6 +15,7 @@ the friendliest option for public pages.
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import sys
 import threading
@@ -301,7 +302,11 @@ def install_chromium() -> dict[str, Any]:
         command = [sys.executable, "-m", "playwright", "install", "chromium"]
         try:
             finished = subprocess.run(  # noqa: S603 - fixed command, no user input
-                command, capture_output=True, text=True, timeout=1800
+                command,
+                capture_output=True,
+                text=True,
+                timeout=1800,
+                env={**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(paths.browsers_dir())},
             )
         except subprocess.TimeoutExpired:
             return {

@@ -335,6 +335,13 @@ scanned image ─┬─ pHash, best of its own rotations (≤ threshold → exac
    **0.02**. That is the whole reason the default sits at `0.45` — at `0.55` the same person in a
    second photograph was being missed. Raise it if lookalikes clutter the list; the confidence % on
    each finding tells you how close the call was.
+
+   A live check against one public Wikipedia article, from a single 1863 reference photo, found
+   **seven** findings: the reference photo itself at three thumbnail sizes (one finding, 100%) plus
+   six *different* photographs of the same person between **53% and 74%**. It also flagged a
+   photograph of a **statue** of that person at 48.5% — a sculpted face is still a face. Expect a
+   few of those; that is what the confidence % and the side-by-side comparison are for, and
+   **False positive** keeps them out of later scans.
 3. **Hash-coincidence guard** — if the pHash says "identical" but both photos contain faces that
    clearly *do not* match (e.g. a stock template with a different child), the finding is rejected
    and logged. This is what keeps layout look-alikes from flooding the list.
@@ -474,7 +481,8 @@ Environment variables (optional):
 python3 -m venv .venv
 source .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -r backend/requirements-dev.txt
-playwright install chromium
+# The download lives beside the app, not in a cache folder a cleanup tool can delete:
+PLAYWRIGHT_BROWSERS_PATH="$PWD/.playwright-browsers" playwright install chromium
 python -m uvicorn main:app --app-dir backend --reload --port 8000
 
 # frontend (second terminal, optional: start.sh serves the built dashboard)
@@ -492,7 +500,9 @@ python -m pytest -q
 ```
 
 The scanner tests spin up a real local HTTP server and a real headless Chromium, so they take
-about 40 seconds and need `playwright install chromium` to have been run once.
+about 40 seconds and need `playwright install chromium` to have been run once (into
+`.playwright-browsers`, the path `start.sh` and the app both use). If that download goes missing,
+the dashboard shows a **Download browser** button instead of failing at scan time.
 
 ### API reference (local)
 
@@ -591,7 +601,7 @@ kidguard-local/
 | `Address already in use` | Another KidGuard (or app) is using port 8000. Run `PORT=8010 ./start.sh`. |
 | Scan says `Could not open page` | The page may be offline, private, or blocking bots. Public **previews** work; full feeds behind a login do not. |
 | Scan says `Login wall encountered – partial scan` | Expected on many social platforms. KidGuard closes cookie/login overlays, captures what is publicly visible and tells you the scan was partial. |
-| `browser was not found` / Playwright error | Run `.venv/bin/playwright install chromium` (Windows: `.venv\Scripts\playwright install chromium`). |
+| `browser was not found` / Playwright error | Press **Download browser** in the dashboard, or run `PLAYWRIGHT_BROWSERS_PATH="$PWD/.playwright-browsers" .venv/bin/playwright install chromium` (Windows: set the same variable, then `.venv\Scripts\playwright install chromium`). |
 | Dashboard shows a "build missing" message | Run `cd frontend && npm install && npm run build`. |
 | Photos of a *different* child match | Raise the facial threshold (0.60–0.70) and mark such findings as **False positive** so they are skipped in future scans. |
 | My child appears in a photo but nothing was found | Add more reference photos (different angles/ages), lower the facial threshold slightly, or scan the direct image/page URL. |

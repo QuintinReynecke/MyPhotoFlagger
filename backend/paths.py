@@ -12,6 +12,13 @@ from pathlib import Path
 BACKEND_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = BACKEND_DIR.parent
 
+# Chromium is an application dependency, not user data: keep the download beside
+# the app instead of in a home-directory cache that a cleanup tool can delete.
+# Playwright reads this when it resolves a browser, so it must be set before the
+# first launch — importing this module happens long before that.
+BROWSERS_DIR = PROJECT_DIR / ".playwright-browsers"
+os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(BROWSERS_DIR))
+
 
 def data_dir() -> Path:
     override = os.environ.get("KIDGUARD_DATA_DIR")
@@ -49,6 +56,10 @@ def verified_evidence_dir() -> Path:
 
 def bundle_dir() -> Path:
     return evidence_dir() / "bundles"
+
+
+def browsers_dir() -> Path:
+    return Path(os.environ["PLAYWRIGHT_BROWSERS_PATH"]).expanduser()
 
 
 def models_dir() -> Path:

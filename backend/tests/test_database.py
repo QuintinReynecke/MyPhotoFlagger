@@ -443,3 +443,40 @@ def test_upgrade_leaves_a_deliberate_threshold_alone():
     # 60 is also a plausible deliberate choice, but it is the old default; the
     # correction only rewrites a value that still equals it.
     assert settings["max_faces_per_page"] == 400
+
+
+def test_one_photo_at_several_sizes_is_one_finding():
+    """Wikimedia offers the same picture at 250, 500 and 960 px."""
+    urls = [
+        "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/X.jpg/250px-X.jpg",
+        "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/X.jpg/500px-X.jpg",
+        "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/X.jpg/960px-X.jpg",
+    ]
+    keys = {database.normalize_media_url(url) for url in urls}
+    assert len(keys) == 1
+
+
+def test_thumbnail_size_tokens_collapse_across_cdns():
+    pairs = [
+        (
+            "https://i.pinimg.com/236x/aa/bb/cc.jpg",
+            "https://i.pinimg.com/280x280_RS/aa/bb/cc.jpg",
+        ),
+        (
+            "https://res.cloudinary.com/demo/image/upload/w_500/sample.jpg",
+            "https://res.cloudinary.com/demo/image/upload/h_900/sample.jpg",
+        ),
+    ]
+    for first, second in pairs:
+        assert database.normalize_media_url(first) == database.normalize_media_url(
+            second
+        )
+
+
+def test_different_pictures_stay_different_after_normalizing():
+    urls = [
+        "https://cdn.example.com/photos/one.jpg",
+        "https://cdn.example.com/photos/two.jpg",
+        "https://cdn.example.com/other/one.jpg",
+    ]
+    assert len({database.normalize_media_url(url) for url in urls}) == 3
