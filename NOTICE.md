@@ -60,5 +60,6 @@ republish, and copyright in them stays with whoever published them.
 
 The engine self-test and test suite ship two public-domain nineteenth-century portraits (Abraham
 Lincoln, Frederick Douglass) so facial matching can be proven without ever using a real child's
-photo. Provenance and regeneration steps are in
+photo. The same two portraits are the sample folder the in-app self-test compares against
+(`backend/sample_data/`). Provenance and regeneration steps are in
 [backend/tests/fixtures/README.md](backend/tests/fixtures/README.md).
