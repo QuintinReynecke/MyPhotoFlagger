@@ -203,6 +203,9 @@ Flow: `POST /api/scan/all` → `DiscoveryManager` (thread) → discovery propose
   scan *job* still finishes (`state: "finished"`);
   per-source status is what carries the nuance. `coverage_json` holds the counters, and a page that
   offered pictures but scored none must never be `complete`.
+- **Stop is a decision, not a failure.** A stopped job ends as `stopped` with "Search stopped by
+  you." — never `error` / `Search failed: ScanStopped`. `DiscoveryManager._worker` and
+  `ScanManager._worker` both check `_stop` before blaming the run; `test_discovery.py` pins it.
 - **The Chromium build is pinned to `.playwright-browsers/` in the project root** (`paths.py`
   sets `PLAYWRIGHT_BROWSERS_PATH` at import, `start.sh`/`start.bat` export it). It used to live in
   `~/.cache/ms-playwright`, where any cache cleanup silently deleted it and every scan died. Keep
