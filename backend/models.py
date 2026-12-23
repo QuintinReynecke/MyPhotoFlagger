@@ -51,7 +51,7 @@ def _register(pack: Pack) -> Pack:
 VISUAL = _register(
     Pack(
         key=VISUAL_PACK,
-        name="Visual similarity pack (DINOv2-small, 24 MB)",
+        name="Visual similarity pack (DINOv2-small)",
         summary=(
             "A tiny image-embedding model that recognises the same photo after heavy "
             "crops, rotations, flips, colour grading or a screenshot of a screen."
@@ -77,7 +77,7 @@ VISUAL = _register(
 FACE = _register(
     Pack(
         key=FACE_PACK,
-        name="High-accuracy face pack (InsightFace buffalo_l, ~315 MB)",
+        name="High-accuracy face pack (InsightFace buffalo_l)",
         summary="The larger InsightFace bundle: better recognition on small or angled faces.",
         why=(
             "buffalo_s is the fast default. buffalo_l finds smaller faces and separates "

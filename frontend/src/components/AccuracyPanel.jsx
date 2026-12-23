@@ -2,10 +2,11 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
 import { Badge, Button, Card, Icon, Spinner, useToast } from "./ui";
 
-function formatSize(bytes) {
+// Decimal MB, so the number on the button matches the size quoted in the docs.
+export function formatSize(bytes) {
   if (!bytes) return "—";
-  const mb = bytes / (1024 * 1024);
-  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
+  const mb = bytes / 1_000_000;
+  return mb >= 1000 ? `${(mb / 1000).toFixed(1)} GB` : `${Math.round(mb)} MB`;
 }
 
 export default function AccuracyPanel({ onChanged }) {
