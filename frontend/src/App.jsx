@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, relativeTime } from "./api";
+import DiscoverPanel from "./components/DiscoverPanel";
 import MatchReviewTable from "./components/MatchReviewTable";
 import ScanRunner from "./components/ScanRunner";
 import VaultManager from "./components/VaultManager";
@@ -8,6 +9,7 @@ import { Badge, Icon, ToastProvider, useToast } from "./components/ui";
 
 const SECTIONS = [
   { id: "vault", label: "Photo vault", icon: "image", hint: "Approved photos of your child" },
+  { id: "find", label: "Find online", icon: "search", hint: "Search the web for a photo" },
   { id: "watchlist", label: "Watchlist", icon: "globe", hint: "Public pages to check" },
   { id: "scan", label: "Scan", icon: "radar", hint: "Run a local scan" },
   { id: "matches", label: "Matches", icon: "flag", hint: "Verify what was found" },
@@ -203,6 +205,8 @@ function Dashboard() {
         <main className="mx-auto w-full max-w-6xl px-4 py-7 sm:px-6 lg:px-10 lg:py-10">
           {section === "vault" ? (
             <VaultManager onChanged={refreshStats} />
+          ) : section === "find" ? (
+            <DiscoverPanel onNavigate={navigate} onMatchFound={refreshStats} />
           ) : section === "watchlist" ? (
             <WatchlistManager onScanQueued={() => navigate("scan")} />
           ) : section === "scan" ? (

@@ -173,6 +173,7 @@ class ScanOutcome:
     pages_scanned: int = 0
     images_scanned: int = 0
     matches_found: int = 0
+    duplicates: int = 0
     login_walls: int = 0
     status: str = "completed"
     message: str = ""
@@ -187,6 +188,8 @@ class Scanner:
     stop_event: Any = None
     max_pages: int | None = None
     outcome: ScanOutcome = field(default_factory=ScanOutcome)
+    # Pages opened, including those that turned out to hold no images.
+    pages_visited: int = 0
     current_url: str = ""
     current_label: str = ""
     last_match: dict[str, Any] | None = None
@@ -297,6 +300,7 @@ class Scanner:
         )
         self.current_label = label
         self.current_url = entry_url
+        self.pages_visited += 1
         self.log(
             "info",
             f"Opening “{label}” → {entry_url} [{platform.name}]",
@@ -421,6 +425,7 @@ class Scanner:
             "platform": platform.key,
             "tier": attempt.tier,
             "scan_url": attempt.url,
+            "discovered_via": entry.get("discovered_via") or "",
         }
         sink: dict[str, list[str]] = {"images": []}
         handler = self._response_handler(platform, sink)
@@ -477,7 +482,7 @@ class Scanner:
             embedded = platforms.extract_html(platform.key, html)
             candidates = self._merge_candidates(
                 snapshot.get("images", []),
-                [*embedded, *sink["images"]],
+                [*embedded, *sink["images"], *entry.get("image_urls", [])],
                 page_url,
             )
             self.log(
@@ -795,6 +800,7 @@ class Scanner:
                 snapshot.get("pageUrl") or entry["url"],
             )
             if existing:
+                self.outcome.duplicates += 1
                 self.log(
                     "info",
                     f"{label}: already flagged earlier (finding #{existing['id']}) — not duplicated",
@@ -826,6 +832,7 @@ class Scanner:
                 platform=(capture or {}).get("platform", ""),
                 scan_url=(capture or {}).get("scan_url", ""),
                 capture_tier=(capture or {}).get("tier", ""),
+                discovered_via=(capture or {}).get("discovered_via", ""),
             )
             self.outcome.matches_found += 1
             self.last_match = record

@@ -176,6 +176,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "visual_similarity_threshold": 0.80,
     # Which InsightFace bundle the vault embeddings were built with.
     "face_model": "",
+    # Automatic discovery: reverse-image engines answer only if the photo is
+    # uploaded to them, so that stays off until the parent says yes.
+    "allow_photo_upload_for_search": False,
+    "discovery_max_pages": 40,
+    "discovery_max_candidates": 400,
 }
 
 MATCH_STATUSES = ("pending", "verified", "false_positive")
@@ -222,6 +227,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
             ("scan_url", "TEXT NOT NULL DEFAULT ''"),
             ("capture_tier", "TEXT NOT NULL DEFAULT ''"),
             ("visual_similarity", "REAL"),
+            ("discovered_via", "TEXT NOT NULL DEFAULT ''"),
         ),
         "watchlist": (("platform", "TEXT NOT NULL DEFAULT ''"),),
     }
@@ -282,6 +288,15 @@ def _validated_settings(raw: dict[str, Any]) -> dict[str, Any]:
         min(0.95, max(0.60, float(raw.get("visual_similarity_threshold", 0.80)))), 3
     )
     raw["face_model"] = str(raw.get("face_model") or "")[:40]
+    raw["allow_photo_upload_for_search"] = bool(
+        raw.get("allow_photo_upload_for_search", False)
+    )
+    raw["discovery_max_pages"] = int(
+        min(200, max(1, int(raw.get("discovery_max_pages", 40))))
+    )
+    raw["discovery_max_candidates"] = int(
+        min(2000, max(20, int(raw.get("discovery_max_candidates", 400))))
+    )
     raw["use_own_session"] = bool(raw.get("use_own_session", False))
     raw["session_headful"] = bool(raw.get("session_headful", False))
     raw["session_cookies_file"] = str(raw.get("session_cookies_file") or "")[:2048]
@@ -653,6 +668,7 @@ def add_match(**fields: Any) -> dict[str, Any]:
         "scan_url",
         "capture_tier",
         "visual_similarity",
+        "discovered_via",
     }
     payload = {key: fields.get(key) for key in columns}
     for key in (
@@ -664,6 +680,7 @@ def add_match(**fields: Any) -> dict[str, Any]:
         "platform",
         "scan_url",
         "capture_tier",
+        "discovered_via",
     ):
         payload[key] = payload[key] or ""
     payload["match_type"] = payload["match_type"] or "unknown"

@@ -53,6 +53,8 @@ export default function MatchReviewTable({ onChanged, highlightId }) {
   const [lightbox, setLightbox] = useState(null);
   const [report, setReport] = useState(null);
   const [reportLoading, setReportLoading] = useState(false);
+  const [selected, setSelected] = useState([]);
+  const [bulkBusy, setBulkBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -75,6 +77,10 @@ export default function MatchReviewTable({ onChanged, highlightId }) {
     if (!highlightId) return;
     setFilter("all");
   }, [highlightId]);
+
+  useEffect(() => {
+    setSelected([]);
+  }, [filter]);
 
   const counts = useMemo(
     () => ({
@@ -108,6 +114,70 @@ export default function MatchReviewTable({ onChanged, highlightId }) {
       toast.push(error.message, "error");
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const toggleSelected = (id) => {
+    setSelected((current) =>
+      current.includes(id) ? current.filter((item) => item !== id) : [...current, id]
+    );
+  };
+
+  const toggleAll = () => {
+    setSelected((current) =>
+      current.length === visible.length ? [] : visible.map((match) => match.id)
+    );
+  };
+
+  const bulkReview = async (status) => {
+    if (!selected.length) return;
+    setBulkBusy(true);
+    try {
+      const body = await api.post("/api/matches/bulk", { ids: selected, status });
+      await load();
+      setSelected([]);
+      const label =
+        status === "verified"
+          ? "verified leaks — evidence locked and bundles ready"
+          : status === "false_positive"
+            ? "dismissed as false positives"
+            : "moved back to pending review";
+      toast.push(`${body.updated} finding(s) ${label}.`, status === "verified" ? "error" : "success");
+      onChanged?.();
+    } catch (error) {
+      toast.push(error.message, "error");
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const bulkExport = async () => {
+    if (!selected.length) return;
+    setBulkBusy(true);
+    try {
+      const response = await fetch("/api/matches/bulk/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: selected }),
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.detail || `Export failed (HTTP ${response.status}).`);
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "kidguard-evidence-bundles.zip";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      toast.push(`Downloaded ${selected.length} evidence bundle(s).`, "success");
+    } catch (error) {
+      toast.push(error.message, "error");
+    } finally {
+      setBulkBusy(false);
     }
   };
 
@@ -184,12 +254,46 @@ export default function MatchReviewTable({ onChanged, highlightId }) {
         />
       ) : (
         <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-white px-3 py-2">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] font-medium text-ink-soft">
+              <input
+                type="checkbox"
+                className="size-4 accent-[#0f6b5f]"
+                checked={visible.length > 0 && selected.length === visible.length}
+                onChange={toggleAll}
+              />
+              Select all {visible.length} shown
+            </label>
+            {selected.length ? (
+              <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                <span className="text-[12px] font-semibold text-ink">{selected.length} selected</span>
+                <Button size="sm" variant="secondary" icon="flag" disabled={bulkBusy} onClick={() => bulkReview("verified")}>
+                  Verified leak
+                </Button>
+                <Button size="sm" variant="secondary" icon="check" disabled={bulkBusy} onClick={() => bulkReview("false_positive")}>
+                  False positive
+                </Button>
+                <Button size="sm" variant="ghost" icon="clock" disabled={bulkBusy} onClick={() => bulkReview("pending")}>
+                  Back to pending
+                </Button>
+                <Button size="sm" variant="good" icon="download" disabled={bulkBusy} onClick={bulkExport}>
+                  Export bundles (.zip)
+                </Button>
+                <Button size="sm" variant="ghost" icon="x" disabled={bulkBusy} onClick={() => setSelected([])}>
+                  Clear
+                </Button>
+                {bulkBusy ? <Spinner className="size-4 text-brand" /> : null}
+              </div>
+            ) : null}
+          </div>
           {visible.map((match) => (
             <MatchCard
               key={match.id}
               match={match}
               busy={busyId === match.id}
               highlighted={highlightId === match.id}
+              selected={selected.includes(match.id)}
+              onToggle={toggleSelected}
               onReview={review}
               onScreenshot={setScreenshot}
               onReport={openReport}
@@ -312,6 +416,12 @@ const PLATFORM_LABEL = {
   web: "Website",
 };
 
+const DISCOVERY_LABEL = {
+  lens: "Google Lens",
+  yandex: "Yandex",
+  expand: "site expansion",
+};
+
 const CAPTURE_LABEL = {
   public: "public page",
   plugin: "public plugin",
@@ -321,7 +431,7 @@ const CAPTURE_LABEL = {
   manual: "pasted image link",
 };
 
-function MatchCard({ match, busy, highlighted, onReview, onScreenshot, onReport, onLightbox }) {
+function MatchCard({ match, busy, highlighted, selected, onToggle, onReview, onScreenshot, onReport, onLightbox }) {
   const meta = typeMeta(match.match_type);
   const status = STATUS_META[match.status] || STATUS_META.pending;
   const verified = match.status === "verified";
@@ -335,7 +445,14 @@ function MatchCard({ match, busy, highlighted, onReview, onScreenshot, onReport,
       } ${dismissed ? "opacity-75" : ""} ${highlighted ? "ring-2 ring-brand/40" : ""}`}
     >
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line-soft px-4 py-3">
-        <div className="min-w-0">
+        <input
+          type="checkbox"
+          className="mt-1 size-4 shrink-0 accent-[#0f6b5f]"
+          checked={selected}
+          onChange={() => onToggle(match.id)}
+          aria-label={`Select finding ${match.id}`}
+        />
+        <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone={meta.tone} icon={meta.icon}>{meta.label}</Badge>
             <Badge tone={status.tone}>{status.label}</Badge>
@@ -346,6 +463,11 @@ function MatchCard({ match, busy, highlighted, onReview, onScreenshot, onReport,
             ) : null}
             {match.capture_tier ? (
               <span className="text-[11px] text-ink-faint">via {CAPTURE_LABEL[match.capture_tier] || match.capture_tier}</span>
+            ) : null}
+            {match.discovered_via ? (
+              <Badge tone="brand" icon="search">
+                found by {DISCOVERY_LABEL[match.discovered_via] || match.discovered_via}
+              </Badge>
             ) : null}
             <span className="text-[11px] text-ink-faint">#{match.id}</span>
           </div>

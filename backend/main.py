@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
 import threading
 import uuid
+import zipfile
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
 
 import browser as browser_module
 import database
+import discovery as discovery_module
 import evidence
 import models
 import paths
@@ -336,6 +340,9 @@ class SettingsPatch(BaseModel):
     session_cookies_file: str | None = None
     use_visual_leads: bool | None = None
     visual_similarity_threshold: float | None = None
+    allow_photo_upload_for_search: bool | None = None
+    discovery_max_pages: int | None = None
+    discovery_max_candidates: int | None = None
 
 
 class UrlPayload(BaseModel):
@@ -354,6 +361,21 @@ class CookieFilePayload(BaseModel):
 
 class MatchReview(BaseModel):
     status: Literal["pending", "verified", "false_positive"]
+
+
+class BulkReview(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=500)
+    status: Literal["pending", "verified", "false_positive"]
+
+
+class BulkExport(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=200)
+
+
+class DiscoverRequest(BaseModel):
+    photo_ids: list[int] | None = None
+    engines: list[str] | None = None
+    seed_urls: list[str] | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -779,6 +801,11 @@ def remove_watchlist(entry_id: int) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 @app.post("/api/scans/run")
 def run_scan(payload: ScanRequest | None = Body(default=None)) -> dict[str, Any]:
+    if discovery_module.discovery_manager.is_running():
+        raise HTTPException(
+            status_code=409,
+            detail="An automatic search is running — wait for it to finish.",
+        )
     payload = payload or ScanRequest()
     entries: list[dict[str, Any]] = []
     if payload.watchlist_ids:
@@ -828,6 +855,56 @@ def scan_history(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]
 
 
 # --------------------------------------------------------------------------- #
+# Automatic discovery: engines propose sources, the local matcher verifies them
+# --------------------------------------------------------------------------- #
+@app.get("/api/discovery/engines")
+def discovery_engines() -> dict[str, Any]:
+    settings = database.get_settings()
+    return {
+        "engines": discovery_module.catalogue(settings),
+        "allow_photo_upload_for_search": bool(
+            settings.get("allow_photo_upload_for_search", False)
+        ),
+        "running": discovery_module.discovery_manager.is_running(),
+    }
+
+
+@app.post("/api/discover")
+def start_discovery(
+    payload: DiscoverRequest | None = Body(default=None),
+) -> dict[str, Any]:
+    if scan_manager.is_running():
+        raise HTTPException(
+            status_code=409,
+            detail="A watchlist scan is running — wait for it to finish.",
+        )
+    request = discovery_module.DiscoveryRequest(
+        photo_ids=(payload.photo_ids if payload else None),
+        engines=(payload.engines if payload else None),
+        seed_urls=(payload.seed_urls if payload else None),
+    )
+    try:
+        scan_id = discovery_module.discovery_manager.start(request)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"scan_id": scan_id, "status": discovery_module.discovery_manager.snapshot()}
+
+
+@app.get("/api/discover/status")
+def discovery_status() -> dict[str, Any]:
+    status = discovery_module.discovery_manager.snapshot()
+    status["scan_running"] = scan_manager.is_running()
+    status["engines_available"] = discovery_module.catalogue(database.get_settings())
+    return status
+
+
+@app.post("/api/discover/stop")
+def stop_discovery() -> dict[str, Any]:
+    stopped = discovery_module.discovery_manager.stop()
+    return {"stopped": stopped, "status": discovery_module.discovery_manager.snapshot()}
+
+
+# --------------------------------------------------------------------------- #
 # Matches & evidence
 # --------------------------------------------------------------------------- #
 @app.get("/api/matches")
@@ -868,20 +945,18 @@ def get_match(match_id: int) -> dict[str, Any]:
     return {"match": match}
 
 
-@app.patch("/api/matches/{match_id}")
-def review_match(match_id: int, payload: MatchReview) -> dict[str, Any]:
-    match = database.get_match(match_id)
-    if not match:
-        raise HTTPException(status_code=404, detail="Match not found.")
-    if payload.status == "verified":
+def _apply_review(match: dict[str, Any], status: str) -> dict[str, Any]:
+    """Record the parent's verdict, moving evidence with it."""
+    match_id = int(match["id"])
+    if status == "verified":
         match = evidence.lock_verified_evidence(match)
-        match = (
+        return (
             database.update_match(
                 match_id, status="verified", reviewed_at=database.utcnow()
             )
             or match
         )
-    elif payload.status == "false_positive":
+    if status == "false_positive":
         database.add_dismissal(
             match_id=match_id,
             vault_photo_id=int(match["vault_photo_id"]),
@@ -889,17 +964,62 @@ def review_match(match_id: int, payload: MatchReview) -> dict[str, Any]:
             image_url=match["image_url"],
             page_url=match["page_url"],
         )
-        match = (
+        return (
             database.update_match(
                 match_id, status="false_positive", reviewed_at=database.utcnow()
             )
             or match
         )
-    else:
-        match = (
-            database.update_match(match_id, status="pending", reviewed_at=None) or match
+    return database.update_match(match_id, status="pending", reviewed_at=None) or match
+
+
+@app.patch("/api/matches/{match_id}")
+def review_match(match_id: int, payload: MatchReview) -> dict[str, Any]:
+    match = database.get_match(match_id)
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found.")
+    return {"match": _apply_review(match, payload.status)}
+
+
+@app.post("/api/matches/bulk")
+def review_matches_bulk(payload: BulkReview) -> dict[str, Any]:
+    """One verdict for many findings — the results table's select-all action."""
+    updated: list[dict[str, Any]] = []
+    missing: list[int] = []
+    for match_id in payload.ids:
+        match = database.get_match(match_id)
+        if not match:
+            missing.append(match_id)
+            continue
+        with contextlib.suppress(Exception):
+            updated.append(_apply_review(match, payload.status))
+    return {"updated": len(updated), "missing": missing, "matches": updated}
+
+
+@app.post("/api/matches/bulk/export")
+def export_matches_bulk(payload: BulkExport) -> FileResponse:
+    """Zip every evidence bundle in one download, one folder per finding."""
+    verified = [
+        match
+        for match in (database.get_match(match_id) for match_id in payload.ids)
+        if match and match.get("status") == "verified"
+    ]
+    if not verified:
+        raise HTTPException(
+            status_code=409,
+            detail="Mark findings as verified leaks before exporting their bundles.",
         )
-    return {"match": match}
+    stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+    target = paths.data_dir() / "evidence" / f"kidguard_bundle_{stamp}.zip"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+        for match in verified:
+            bundle = evidence.build_bundle(match)
+            prefix = f"finding-{match['id']:04d}"
+            with zipfile.ZipFile(bundle) as inner:
+                for name in inner.namelist():
+                    archive.writestr(f"{prefix}/{name}", inner.read(name))
+    return FileResponse(target, media_type="application/zip", filename=target.name)
 
 
 def _found_phash(match: dict[str, Any]) -> str:
