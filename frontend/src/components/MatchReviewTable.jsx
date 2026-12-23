@@ -55,6 +55,8 @@ export default function MatchReviewTable({ onChanged, highlightId, embedded = fa
   const [reportLoading, setReportLoading] = useState(false);
   const [selected, setSelected] = useState([]);
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [clearOpen, setClearOpen] = useState(false);
+  const [clearBusy, setClearBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -127,6 +129,27 @@ export default function MatchReviewTable({ onChanged, highlightId, embedded = fa
     setSelected((current) =>
       current.length === visible.length ? [] : visible.map((match) => match.id)
     );
+  };
+
+  const clearFindings = async (keepVerified) => {
+    setClearBusy(true);
+    try {
+      const body = await api.post("/api/matches/clear", { keep_verified: keepVerified });
+      await load();
+      setSelected([]);
+      setClearOpen(false);
+      onChanged?.();
+      toast.push(
+        body.cleared
+          ? `Cleared ${body.cleared} finding${body.cleared === 1 ? "" : "s"}. Its screenshots and image copies went too.`
+          : "There was nothing left to clear.",
+        "success"
+      );
+    } catch (error) {
+      toast.push(`Could not clear findings: ${error.message}`, "error");
+    } finally {
+      setClearBusy(false);
+    }
   };
 
   const bulkReview = async (status) => {
@@ -208,6 +231,45 @@ export default function MatchReviewTable({ onChanged, highlightId, embedded = fa
             <Button size="sm" variant="secondary" icon="radar" onClick={load}>
               Refresh
             </Button>
+            {counts.all ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                icon="trash"
+                onClick={() => setClearOpen(true)}
+                title="Remove every finding and start with an empty list"
+              >
+                Clear findings
+              </Button>
+            ) : null}
+          </div>
+        }
+      />
+
+      <Modal
+        open={clearOpen}
+        onClose={() => (clearBusy ? null : setClearOpen(false))}
+        title="Clear the findings list?"
+        description={`${counts.all} finding${counts.all === 1 ? "" : "s"} will be removed, together with the screenshots and image copies saved as proof. Your photos, the site list and the images you dismissed stay as they are.`}
+        footer={
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button variant="ghost" onClick={() => setClearOpen(false)} disabled={clearBusy}>
+              Cancel
+            </Button>
+            {counts.verified ? (
+              <Button
+                variant="secondary"
+                icon="flag"
+                disabled={clearBusy}
+                onClick={() => clearFindings(true)}
+              >
+                Keep {counts.verified} verified leak{counts.verified === 1 ? "" : "s"}
+              </Button>
+            ) : null}
+            <Button variant="danger" icon="trash" disabled={clearBusy} onClick={() => clearFindings(false)}>
+              Clear {counts.all} finding{counts.all === 1 ? "" : "s"}
+            </Button>
+            {clearBusy ? <Spinner className="size-4 text-brand" /> : null}
           </div>
         }
       />

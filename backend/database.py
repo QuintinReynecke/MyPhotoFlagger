@@ -1103,6 +1103,23 @@ def update_match(match_id: int, **fields: Any) -> dict[str, Any] | None:
     return get_match(match_id)
 
 
+def clear_matches(*, keep_verified: bool = False) -> list[dict[str, Any]]:
+    """Remove every finding. The ignore list stays: those images keep being skipped."""
+    query = "SELECT * FROM matches"
+    params: tuple[Any, ...] = ()
+    if keep_verified:
+        query += " WHERE status != 'verified'"
+    with connect() as conn:
+        rows = [dict(row) for row in conn.execute(query, params)]
+        ids = [(int(row["id"]),) for row in rows]
+        if ids:
+            conn.executemany("DELETE FROM matches WHERE id = ?", ids)
+            conn.executemany(
+                "UPDATE dismissed SET match_id = NULL WHERE match_id = ?", ids
+            )
+    return rows
+
+
 def delete_match(match_id: int) -> dict[str, Any] | None:
     match = get_match(match_id)
     if not match:

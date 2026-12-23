@@ -380,6 +380,10 @@ class MatchReview(BaseModel):
     status: Literal["pending", "verified", "false_positive"]
 
 
+class ClearMatches(BaseModel):
+    keep_verified: bool = False
+
+
 class BulkReview(BaseModel):
     ids: list[int] = Field(min_length=1, max_length=500)
     status: Literal["pending", "verified", "false_positive"]
@@ -1206,6 +1210,16 @@ def _found_phash(match: dict[str, Any]) -> str:
         except Exception:
             pass
     return vision_engine.phash_to_hex((1 << 64) - 1)
+
+
+@app.post("/api/matches/clear")
+def clear_matches(payload: ClearMatches) -> dict[str, Any]:
+    """Wipe the findings list; evidence copies go with it."""
+    removed = database.clear_matches(keep_verified=payload.keep_verified)
+    for match in removed:
+        evidence.remove_evidence(match)
+    remaining = len(database.list_matches(status="all"))
+    return {"cleared": len(removed), "remaining": remaining}
 
 
 @app.delete("/api/matches/{match_id}")

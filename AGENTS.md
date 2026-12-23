@@ -147,6 +147,10 @@ Flow: `POST /api/discover` → `DiscoveryManager` (thread) → engines propose p
   `sources.roster_entries()` plus `sources.scan_seeds()` (which puts a saved profile ahead of its
   platform's front page). Seeding happens once, guarded by the `sites_seeded` setting, so
   *Clear all* stays cleared across restarts; `clear_all()` also drops saved watchlist links.
+- **Clearing findings is not clearing memory.** `POST /api/matches/clear` deletes match rows and
+  their evidence copies (through `evidence.remove_evidence`) but leaves the `dismissed` table
+  alone: a false positive the parent already ruled on stays ignored. `keep_verified` protects the
+  locked `verified` evidence.
 - **Roster health is written by the scanner, not by the UI** — `sources.record_outcome(source)` runs
   for every page the scanner finishes (matched by `site_id`, then by URL, then by platform key) and
   `sources.record_engines(runs)` fills the Internet row. Statuses are derived in

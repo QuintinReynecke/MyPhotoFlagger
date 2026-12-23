@@ -225,6 +225,12 @@ Tick the checkbox on one or more rows (or **Select all shown**) to review in bul
 leak**, **False positive**, **Back to pending**, or **Export bundles (.zip)**, which downloads a
 single zip with one `finding-<id>/` folder per verified finding.
 
+**Clear findings** (top of the findings list) empties the list in one go, asking first: it removes
+every finding together with the screenshots and image copies saved as proof. It offers to
+**Keep the verified leaks** so evidence you have already decided on survives. Your photos, the
+site list and the images you dismissed are never touched — a dismissed image stays ignored, because
+that was a standing instruction, not a finding.
+
 ## 5. Social media and other sources
 
 KidGuard scans Facebook, Instagram, TikTok, X, Reddit, Pinterest, YouTube and ordinary websites.
@@ -495,6 +501,7 @@ about 40 seconds and need `playwright install chromium` to have been run once.
 | `GET` / `PATCH` / `DELETE` | `/api/matches/{id}` | Read, review (`{"status": …}`) or delete a finding. |
 | `GET` | `/api/matches/{id}/evidence?kind=reference\|matched\|screenshot\|bundle` | Evidence files; `bundle` requires `verified` (409 otherwise). |
 | `GET` | `/api/matches/{id}/report` | Plain-text report + metadata JSON. |
+| `POST` | `/api/matches/clear` | `{"keep_verified": true\|false}` — empty the findings list (and its proof files); returns what went and what is left. |
 | `POST` | `/api/matches/bulk` | `{"ids": [...], "status": …}` → one verdict for many findings. |
 | `POST` | `/api/matches/bulk/export` | `{"ids": [...]}` → one zip with a `finding-<id>/` folder per verified finding (409 if none are verified). |
 | `POST` | `/api/test-pipeline` | Run the in-app engine self-test. |

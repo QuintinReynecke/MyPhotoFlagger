@@ -348,3 +348,45 @@ def test_tier_ranking_promotes_working_tiers_over_failing_ones():
     ranking = database.tier_ranking("tiktok")
     assert ranking[0] == "json"
     assert ranking[-1] in {"public", "embed"}
+
+
+def test_clearing_findings_empties_the_list_but_keeps_the_ignore_list():
+    photo = _add_photo("0000000000000001")
+    _match(vault_photo_id=photo["id"], status="verified")
+    _match(
+        vault_photo_id=photo["id"], status="pending", image_url="https://e.com/b.jpg"
+    )
+    database.add_dismissal(
+        match_id=999,
+        vault_photo_id=photo["id"],
+        found_phash="0000000000000002",
+        image_url="https://example.com/gone.jpg",
+        page_url="https://example.com/gallery",
+    )
+
+    removed = database.clear_matches()
+
+    assert len(removed) == 2
+    assert database.list_matches(status="all") == []
+    assert (
+        database.is_dismissed(
+            vault_photo_id=photo["id"],
+            found_phash="0000000000000002",
+            image_url="https://example.com/gone.jpg",
+            page_url="https://example.com/gallery",
+        )
+        is True
+    ), "a dismissed image stays dismissed after the list is cleared"
+
+
+def test_clearing_can_keep_the_verified_leaks():
+    photo = _add_photo("0000000000000001")
+    kept = _match(vault_photo_id=photo["id"], status="verified")
+    _match(vault_photo_id=photo["id"], status="pending")
+
+    removed = database.clear_matches(keep_verified=True)
+
+    assert len(removed) == 1
+    assert [match["id"] for match in database.list_matches(status="all")] == [
+        kept["id"]
+    ]

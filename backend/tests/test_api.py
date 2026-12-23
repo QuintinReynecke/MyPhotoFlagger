@@ -419,3 +419,54 @@ def test_sources_endpoint_reports_coverage(client):
     by_platform = {row["platform"]: row for row in body["sources"]}
     assert by_platform["instagram"]["status"] == "warning"
     assert client.get("/api/health").json()["sources"]
+
+
+def _stored_match(status: str, image_url: str) -> dict:
+    photo = database.add_vault_photo(
+        filename="child.jpg",
+        rel_path=f"vault/{image_url.rsplit('/', 1)[-1]}",
+        phash="0000000000000001",
+        width=640,
+        height=480,
+        byte_size=1024,
+        faces=[],
+    )
+    return database.add_match(
+        vault_photo_id=photo["id"],
+        watchlist_label="Daycare blog",
+        page_url="https://example.com/gallery",
+        domain="example.com",
+        image_url=image_url,
+        match_type="edited",
+        confidence=91.0,
+        reason="resized copy",
+        status=status,
+    )
+
+
+def test_clearing_findings_removes_them_and_their_proof(client):
+    match = _stored_match("pending", "https://example.com/a.jpg")
+    proof = paths.pending_evidence_dir() / f"match_{match['id']}.jpg"
+    proof.parent.mkdir(parents=True, exist_ok=True)
+    proof.write_bytes(b"proof")
+    database.update_match(match["id"], image_rel=paths.to_rel(proof))
+    _stored_match("pending", "https://example.com/b.jpg")
+
+    body = client.post("/api/matches/clear", json={"keep_verified": False}).json()
+
+    assert body == {"cleared": 2, "remaining": 0}
+    assert client.get("/api/matches?status=all").json()["matches"] == []
+    assert not proof.exists(), "the saved proof must not outlive the finding"
+
+
+def test_clearing_can_keep_the_verified_leaks(client):
+    _stored_match("verified", "https://example.com/kept.jpg")
+    _stored_match("pending", "https://example.com/gone.jpg")
+
+    body = client.post("/api/matches/clear", json={"keep_verified": True}).json()
+
+    assert body == {"cleared": 1, "remaining": 1}
+    statuses = [
+        m["status"] for m in client.get("/api/matches?status=all").json()["matches"]
+    ]
+    assert statuses == ["verified"]
