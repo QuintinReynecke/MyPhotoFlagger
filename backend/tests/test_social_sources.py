@@ -147,7 +147,11 @@ def test_images_hidden_in_json_are_found_and_matched(social_site, vaulted_child)
     assert match["capture_tier"] == "embed" or match["capture_tier"] == "public"
     assert match["image_url"].endswith("/photos/leak_edited.jpg")
     assert match["account_name"]
-    assert database.get_watchlist_entry(entry["id"])["last_scan_status"] == "ok"
+    # A feed this small is what a stub looks like, so the entry says "partial"
+    # rather than claiming the profile was read.
+    stored = database.get_watchlist_entry(entry["id"])
+    assert stored["last_scan_status"] == "partial"
+    assert "not a real look" in stored["last_scan_message"]
 
 
 def test_plugin_preview_image_is_matched(social_site, vaulted_child):

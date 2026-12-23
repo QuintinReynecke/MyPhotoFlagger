@@ -636,6 +636,10 @@ class Scanner:
             if stub:
                 if not (blocked_by_wall or success_wall):
                     self.outcome.login_walls += 1
+                # A stub is not a real look at the profile, so the entry must not
+                # keep a green "ok" that tells the parent the page was read.
+                if status == "ok":
+                    status = "partial"
                 note = (
                     f"{platform.name} showed only {checked} picture(s), so this was "
                     "not a real look at the profile — wait a few minutes and scan "
@@ -801,11 +805,11 @@ class Scanner:
                     entry,
                     account,
                     screenshot_rel,
-                    page_snapshot_rel,
                     page,
                     label,
                     face_budget,
                     capture,
+                    page_snapshot_rel=page_snapshot_rel,
                 )
                 if result is None:
                     continue
@@ -978,12 +982,13 @@ class Scanner:
         entry: dict[str, Any],
         account: str,
         screenshot_rel: str | None,
-        page_snapshot_rel: str | None,
         page: Any,
         label: str,
         face_budget: int,
         capture: dict[str, Any] | None = None,
-    ) -> tuple[str | None, int] | None:
+        *,
+        page_snapshot_rel: str | None = None,
+    ) -> tuple[str | None, str | None, int] | None:
         url = self._absolute_url(
             candidate.get("url", ""), snapshot.get("pageUrl") or entry["url"]
         )

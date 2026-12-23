@@ -130,7 +130,7 @@ def _score(value: Any) -> str:
     if value is None:
         return "not used for this match"
     if isinstance(value, (int, float)):
-        return f"{value:.4f}"
+        return f"{value * 100:.1f}%" if value <= 1 else f"{value:.1f}"
     return str(value)
 
 

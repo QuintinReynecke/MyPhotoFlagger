@@ -627,7 +627,8 @@ def match_analysis(
                     f"{'rotated' if orientation.startswith('rot') else 'flipped'} "
                     f"({orientation}), which is why the raw hash alone looked different."
                 )
-            if pdq_delta:
+            # The PDQ sentence above already explains a re-encoded copy.
+            if pdq_delta and phash_delta != 0:
                 reason += (
                     f" PDQ, which survives re-encoding better, differed by only "
                     f"{pdq_delta} of {PDQ_BITS} bits."
