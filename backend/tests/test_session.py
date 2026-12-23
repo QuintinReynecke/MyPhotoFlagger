@@ -224,3 +224,31 @@ def test_second_upload_of_the_same_file_is_reported(client, face_a):
     assert again["results"][0]["added"] is False
     assert again["results"][0]["reason"] == "duplicate"
     assert len(again["photos"]) == 1
+
+
+def test_deleting_a_finding_removes_its_reference_copy(client, face_a, tmp_path):
+    """Nothing of a deleted finding may linger in the evidence folder."""
+    import discovery
+
+    with face_a.open("rb") as handle:
+        client.post(
+            "/api/quick/photos", files={"files": ("child.jpg", handle, "image/jpeg")}
+        )
+    sites, base = _serve_album(tmp_path, face_a)
+    database.add_watchlist_entry("Sports club", base + "/")
+    try:
+        database.update_settings({"page_delay_min": 0, "page_delay_max": 0})
+        session.start_quick_scan(["expand"])
+        _wait(discovery.discovery_manager)
+    finally:
+        server, thread = sites
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    finding = database.list_matches()[0]
+    copied = paths.from_rel(finding["reference_rel"])
+    assert copied.exists()
+
+    assert client.delete(f"/api/matches/{finding['id']}").status_code == 200
+    assert not copied.exists()

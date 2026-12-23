@@ -248,7 +248,11 @@ def remove_evidence(match: dict[str, Any]) -> None:
     target_dir = paths.verified_evidence_dir() / f"match_{int(match['id'])}"
     if target_dir.exists():
         shutil.rmtree(target_dir, ignore_errors=True)
-    for rel in (match.get("image_rel"), match.get("screenshot_rel")):
+    for rel in (
+        match.get("image_rel"),
+        match.get("screenshot_rel"),
+        match.get("reference_rel"),
+    ):
         path = paths.from_rel(rel)
         if path and path.exists() and paths.pending_evidence_dir() in path.parents:
             path.unlink(missing_ok=True)
