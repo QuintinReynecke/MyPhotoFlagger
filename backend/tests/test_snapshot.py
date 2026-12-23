@@ -102,3 +102,52 @@ def test_large_images_are_shrunk_before_inlining():
     encoded = result.split("base64,", 1)[1].split('"', 1)[0]
     saved = Image.open(io.BytesIO(base64.b64decode(encoded)))
     assert max(saved.size) == snapshot.INLINE_MAX_PIXELS
+
+
+def test_a_lazy_loader_attribute_is_not_read_as_src():
+    html = '<img data-src="/lazy.jpg" alt="x">'
+
+    result, inlined = snapshot.inline_images(html, lambda url: _jpeg())
+
+    assert inlined == 1
+    assert "data-src" not in result
+    assert result.count("data:image/jpeg;base64,") == 1
+
+
+def test_a_lazy_src_left_beside_a_real_src_cannot_survive():
+    # This is what a page looks like after its own scroll handler ran: both
+    # attributes are present, and the relative one would break offline.
+    html = '<img data-src="lazy-copy.jpg" src="lazy-copy.jpg" width="380">'
+
+    result, inlined = snapshot.inline_images(
+        html, lambda url: _jpeg(), base_url="http://page.test/index.html"
+    )
+
+    assert inlined == 1
+    assert "lazy-copy.jpg" not in result
+    assert "data-src" not in result
+    assert result.count("data:image/jpeg;base64,") == 1
+
+
+def test_background_images_in_a_style_attribute_are_inlined():
+    html = "<div style=\"height:40px;background-image:url('/banner.jpg')\">hi</div>"
+
+    result, inlined = snapshot.inline_images(html, lambda url: _jpeg())
+
+    assert inlined == 1
+    assert "/banner.jpg" not in result
+    assert "data:image/jpeg;base64," in result
+
+
+def test_every_image_on_a_page_with_several_tags_is_inlined():
+    html = (
+        '<img src="/a.jpg"><img src="/b.jpg"><img data-src="/c.jpg">'
+        '<img src="data:image/gif;base64,R0lGOD">'
+    )
+
+    result, inlined = snapshot.inline_images(html, lambda url: _jpeg())
+
+    assert inlined == 3
+    assert 'src="/a.jpg"' not in result
+    assert 'src="/b.jpg"' not in result
+    assert "data:image/gif;base64,R0lGOD" in result

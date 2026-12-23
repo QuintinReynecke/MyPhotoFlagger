@@ -27,10 +27,21 @@ INLINE_QUALITY = 72
 MAX_IMAGES = 60
 MAX_TOTAL_BYTES = 12_000_000
 
-_IMG_SRC = re.compile(
-    r"""(<img\b[^>]*?\bsrc\s*=\s*)(["'])(.*?)\2""", re.IGNORECASE | re.DOTALL
+_IMG_TAG = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
+# (?<![-\w]) keeps ``data-src`` from being read as ``src``; a lazy-loader that
+# leaves both attributes would otherwise keep a remote URL in the saved file.
+_SRC_ATTR = re.compile(
+    r"""(?<![-\w])src\s*=\s*(["'])(.*?)\1""", re.IGNORECASE | re.DOTALL
 )
-_SRCSET = re.compile(r"""\s\bsrcset\s*=\s*(["']).*?\1""", re.IGNORECASE | re.DOTALL)
+_SRCSET_ATTR = re.compile(
+    r"""\s*(?<![-\w])srcset\s*=\s*(["']).*?\1""", re.IGNORECASE | re.DOTALL
+)
+_LAZY_ATTR = re.compile(
+    r"""\s*data-(?:src|original|lazy-src|srcset)\s*=\s*(["'])(.*?)\1""",
+    re.IGNORECASE | re.DOTALL,
+)
+_STYLE_ATTR = re.compile(r"""(style\s*=\s*)(["'])(.*?)\2""", re.IGNORECASE | re.DOTALL)
+_STYLE_URL = re.compile(r"""url\(\s*(["']?)(.*?)\1\s*\)""", re.IGNORECASE)
 
 
 def _as_data_uri(raw: bytes, *, max_pixels: int = INLINE_MAX_PIXELS) -> str | None:
@@ -50,6 +61,81 @@ def _as_data_uri(raw: bytes, *, max_pixels: int = INLINE_MAX_PIXELS) -> str | No
     return f"data:image/jpeg;base64,{encoded}"
 
 
+class _Inliner:
+    """Turns remote image URLs into data URIs, once each, within a byte budget."""
+
+    def __init__(
+        self,
+        fetch: Callable[[str], bytes | None],
+        *,
+        base_url: str = "",
+        max_images: int = MAX_IMAGES,
+        max_total_bytes: int = MAX_TOTAL_BYTES,
+    ) -> None:
+        self.fetch = fetch
+        self.base_url = base_url
+        self.max_images = max_images
+        self.budget = max_total_bytes
+        self.count = 0
+        self.cache: dict[str, str] = {}
+
+    def data_uri(self, src: str) -> str | None:
+        """Return a data URI for one URL, or None to leave it untouched."""
+        src = (src or "").strip()
+        if not src or src.startswith("data:"):
+            return None
+        absolute = urljoin(self.base_url, src) if self.base_url else src
+        if absolute in self.cache:
+            return self.cache[absolute]
+        if self.count >= self.max_images or self.budget <= 0:
+            return None
+        try:
+            raw = self.fetch(absolute)
+        except Exception as exc:
+            logger.debug("snapshot: could not fetch %s: %s", absolute, exc)
+            return None
+        if not raw or len(raw) > self.budget:
+            return None
+        uri = _as_data_uri(raw)
+        if uri is None:
+            return None
+        self.budget -= len(raw)
+        self.count += 1
+        self.cache[absolute] = uri
+        return uri
+
+
+def _rewrite_img(tag: str, inliner: _Inliner) -> str:
+    """Inline one <img> and drop every attribute that could reload it remotely."""
+    match = _SRC_ATTR.search(tag)
+    candidates = [match.group(2)] if match else []
+    # Lazy loaders park the real URL in data-src and only copy it into src on
+    # scroll, so a page captured mid-load would otherwise lose its images.
+    candidates += [lazy.group(2) for lazy in _LAZY_ATTR.finditer(tag)]
+    uri = next((found for found in map(inliner.data_uri, candidates) if found), None)
+
+    cleaned = _SRCSET_ATTR.sub("", tag)
+    cleaned = _LAZY_ATTR.sub("", cleaned)
+    if uri is None:
+        return cleaned
+    if _SRC_ATTR.search(cleaned):
+        return _SRC_ATTR.sub(
+            lambda found: f"src={found.group(1)}{uri}{found.group(1)}", cleaned, count=1
+        )
+    return cleaned.replace("<img", f'<img src="{uri}"', 1)
+
+
+def _rewrite_style(match: re.Match[str], inliner: _Inliner) -> str:
+    """Inline CSS background images so banners are not left as dead links."""
+
+    def replace(url_match: re.Match[str]) -> str:
+        uri = inliner.data_uri(url_match.group(2))
+        return f'url("{uri}")' if uri else url_match.group(0)
+
+    quote = match.group(2)
+    return f"{match.group(1)}{quote}{_STYLE_URL.sub(replace, match.group(3))}{quote}"
+
+
 def inline_images(
     html: str,
     fetch: Callable[[str], bytes | None],
@@ -58,39 +144,13 @@ def inline_images(
     max_images: int = MAX_IMAGES,
     max_total_bytes: int = MAX_TOTAL_BYTES,
 ) -> tuple[str, int]:
-    """Replace remote <img src> values with data URIs. Returns (html, inlined)."""
-    seen: dict[str, str] = {}
-    budget = max_total_bytes
-    inlined = 0
-
-    def replace(match: re.Match[str]) -> str:
-        nonlocal budget, inlined
-        prefix, quote, src = match.group(1), match.group(2), match.group(3).strip()
-        if not src or src.startswith("data:"):
-            return match.group(0)
-        absolute = urljoin(base_url, src) if base_url else src
-        if absolute in seen:
-            return f"{prefix}{quote}{seen[absolute]}{quote}"
-        if inlined >= max_images or budget <= 0:
-            return match.group(0)
-        try:
-            raw = fetch(absolute)
-        except Exception as exc:
-            logger.debug("snapshot: could not fetch %s: %s", absolute, exc)
-            return match.group(0)
-        if not raw or len(raw) > budget:
-            return match.group(0)
-        uri = _as_data_uri(raw)
-        if uri is None:
-            return match.group(0)
-        budget -= len(raw)
-        inlined += 1
-        seen[absolute] = uri
-        return f"{prefix}{quote}{uri}{quote}"
-
-    result = _SRCSET.sub("", html)
-    result = _IMG_SRC.sub(replace, result)
-    return result, inlined
+    """Inline every image reference. Returns (html, number of images inlined)."""
+    inliner = _Inliner(
+        fetch, base_url=base_url, max_images=max_images, max_total_bytes=max_total_bytes
+    )
+    result = _IMG_TAG.sub(lambda match: _rewrite_img(match.group(0), inliner), html)
+    result = _STYLE_ATTR.sub(lambda match: _rewrite_style(match, inliner), result)
+    return result, inliner.count
 
 
 def _fetch_with(page: Any) -> Callable[[str], bytes | None]:

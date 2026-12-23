@@ -647,3 +647,11 @@ def test_vectors_from_two_engines_are_never_compared(monkeypatch, opencv_faces):
     ]
 
     assert vision_engine.match_analysis(other, vault, settings) is None
+
+
+def test_scanner_analysis_includes_pdq(face_a):
+    image = vision_engine.load_image(face_a)
+    analysis = vision_engine.analyze_hashes(image, path=face_a)
+    assert analysis.pdq
+    assert analysis.pdq_quality is not None
+    assert analysis.faces == []

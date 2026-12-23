@@ -778,6 +778,7 @@ class Scanner:
                 # Last resort: the name the page itself declares in its metadata.
                 account = extract.best_author(html, page_url) or account
             screenshot_rel = None
+            page_snapshot_rel = None
             processed = 0
             found = 0
             face_budget = int(
@@ -800,6 +801,7 @@ class Scanner:
                     entry,
                     account,
                     screenshot_rel,
+                    page_snapshot_rel,
                     page,
                     label,
                     face_budget,
@@ -807,7 +809,7 @@ class Scanner:
                 )
                 if result is None:
                     continue
-                screenshot_rel, face_budget = result
+                screenshot_rel, page_snapshot_rel, face_budget = result
                 found += 1
             return found, processed, "", login_wall, False
         finally:
@@ -976,6 +978,7 @@ class Scanner:
         entry: dict[str, Any],
         account: str,
         screenshot_rel: str | None,
+        page_snapshot_rel: str | None,
         page: Any,
         label: str,
         face_budget: int,
@@ -1004,14 +1007,7 @@ class Scanner:
                 return None
 
             self.outcome.images_scanned += 1
-            analysis = vision_engine.ImageAnalysis(
-                path=tmp_path,
-                width=image.width,
-                height=image.height,
-                phash=vision_engine.compute_phash(image),
-                faces=[],
-                phash_variants=vision_engine.hashes_with_orientations(image),
-            )
+            analysis = vision_engine.analyze_hashes(image, path=tmp_path)
             match = vision_engine.match_analysis(
                 analysis, self.vault_index, self.settings
             )
@@ -1108,11 +1104,13 @@ class Scanner:
                 )
                 return None
 
+            # One screenshot and one page copy per page, shared by its findings.
             if screenshot_rel is None:
                 screenshot_rel = self._capture_screenshot(page, label)
-            snapshot_rel = self._capture_snapshot(
-                page, label, snapshot.get("pageUrl") or url
-            )
+            if page_snapshot_rel is None:
+                page_snapshot_rel = self._capture_snapshot(
+                    page, label, snapshot.get("pageUrl") or url
+                )
             image_rel = self._save_matched_image(image)
             reference_rel = self._save_reference(entry_for_match)
 
@@ -1133,7 +1131,7 @@ class Scanner:
                 visual_similarity=match.get("visual_similarity"),
                 reason=match["reason"],
                 screenshot_rel=screenshot_rel,
-                snapshot_rel=snapshot_rel,
+                snapshot_rel=page_snapshot_rel,
                 image_rel=image_rel,
                 reference_rel=reference_rel,
                 platform=(capture or {}).get("platform", ""),
@@ -1153,7 +1151,7 @@ class Scanner:
                 f"{label}: MATCH — {match['match_type']} ({match['confidence']:.1f}%) "
                 f"for {(entry_for_match or {}).get('filename') or 'your photo'} at {url}",
             )
-            return screenshot_rel, face_budget
+            return screenshot_rel, page_snapshot_rel, face_budget
         finally:
             try:
                 tmp_path.unlink(missing_ok=True)

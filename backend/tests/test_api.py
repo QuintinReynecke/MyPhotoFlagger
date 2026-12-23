@@ -250,6 +250,10 @@ def test_full_scan_review_and_evidence_bundle(client, matching_site, face_a):
     assert match["has_screenshot"] is True
     assert match["has_snapshot"] is True
     assert "%" not in match["reason"] or "similarity" in match["reason"]
+    # PDQ has to be recorded for scanned images too, or the second hash
+    # silently stops contributing to any decision.
+    assert match["pdq_hash"]
+    assert match["pdq_distance"] is not None
 
     # Evidence endpoints
     assert (

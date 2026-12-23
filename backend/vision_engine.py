@@ -414,6 +414,21 @@ def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.clip(np.dot(a, b) / denom, -1.0, 1.0))
 
 
+def analyze_hashes(image: Image.Image, *, path: str | Path) -> ImageAnalysis:
+    """Hashes only, for the scanner, which decides later whether to spend faces."""
+    pdq, pdq_quality = compute_pdq(image)
+    return ImageAnalysis(
+        path=Path(path),
+        width=image.width,
+        height=image.height,
+        phash=compute_phash(image),
+        faces=[],
+        phash_variants=hashes_with_orientations(image),
+        pdq=pdq,
+        pdq_quality=pdq_quality,
+    )
+
+
 def analyze_image(
     path: str | Path,
     *,
@@ -493,8 +508,14 @@ def _face_reason(similarity: float, threshold: float) -> str:
     )
 
 
-def _phash_reason(distance: int) -> str:
+def _phash_reason(distance: int, pdq_delta: int | None = None) -> str:
     if distance == 0:
+        if pdq_delta:
+            return (
+                "Perceptual hash is identical (0/64 bits differ) — the same picture, "
+                f"though PDQ sees {pdq_delta} of {PDQ_BITS} bits changed, so the copy was "
+                "re-encoded or re-saved rather than published byte for byte."
+            )
         return "Perceptual hash is identical (0/64 bits differ) — the same image, untouched."
     return (
         f"Perceptual hash differs by {distance}/64 bits — a resized, cropped, re-compressed "
@@ -599,7 +620,7 @@ def match_analysis(
             face_sim = round(float(best_face[0]), 4)
 
         if phash_hit and phash_delta is not None:
-            reason = _phash_reason(phash_delta)
+            reason = _phash_reason(phash_delta, pdq_delta)
             if orientation != "original":
                 reason += (
                     f" It was also "
