@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, relativeTime } from "./api";
+import BrowserBanner from "./components/BrowserBanner";
 import DiscoverPanel from "./components/DiscoverPanel";
 import MatchReviewTable from "./components/MatchReviewTable";
 import QuickScan from "./components/QuickScan";
@@ -195,16 +196,20 @@ function Dashboard() {
     return () => window.clearInterval(interval);
   }, [refreshStats]);
 
-  useEffect(() => {
-    const loadHealth = () =>
+  const refreshHealth = useCallback(
+    () =>
       api
         .get("/api/health")
         .then(setHealth)
-        .catch(() => setHealth(null));
-    loadHealth();
-    const interval = window.setInterval(loadHealth, 20000);
+        .catch(() => setHealth(null)),
+    [],
+  );
+
+  useEffect(() => {
+    refreshHealth();
+    const interval = window.setInterval(refreshHealth, 20000);
     return () => window.clearInterval(interval);
-  }, []);
+  }, [refreshHealth]);
 
   const handleScanFinished = useCallback(
     (status) => {
@@ -320,6 +325,7 @@ function Dashboard() {
         </header>
 
         <main className="mx-auto w-full max-w-6xl px-4 py-7 sm:px-6 lg:px-10 lg:py-10">
+          <BrowserBanner health={health} onInstalled={refreshHealth} />
           {section === "home" ? (
             <QuickScan
               onMatchFound={refreshStats}

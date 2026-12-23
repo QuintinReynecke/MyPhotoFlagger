@@ -15,6 +15,9 @@ the friendliest option for public pages.
 from __future__ import annotations
 
 import logging
+import subprocess
+import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -231,9 +234,103 @@ def launch_browser(playwright: Any) -> Any:
         except Exception as exc:  # pragma: no cover - host specific
             last_error = exc
     raise SessionError(
-        "Could not start the local Chromium browser. Run: playwright install chromium "
+        "Could not start the local Chromium browser. Install it with: "
+        f"{sys.executable} -m playwright install chromium "
+        "(or press 'Download browser' in KidGuard). "
         f"({last_error})"
     )
+
+
+_CHROMIUM_CACHE: dict[str, Any] = {"checked_at": 0.0, "status": None}
+_CHROMIUM_CACHE_SECONDS = 60.0
+_INSTALL_LOCK = threading.Lock()
+
+
+def chromium_status(force: bool = False) -> dict[str, Any]:
+    """Is the Playwright Chromium build present on this machine?
+
+    Launching Playwright just to answer that costs a moment, so the answer is
+    cached for a minute and refreshed after a download.
+    """
+    cached = _CHROMIUM_CACHE["status"]
+    if (
+        cached is not None
+        and not force
+        and time.time() - _CHROMIUM_CACHE["checked_at"] < _CHROMIUM_CACHE_SECONDS
+    ):
+        return cached
+    status = _probe_chromium()
+    _CHROMIUM_CACHE["status"] = status
+    _CHROMIUM_CACHE["checked_at"] = time.time()
+    return status
+
+
+def _probe_chromium() -> dict[str, Any]:
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception as exc:  # pragma: no cover - install-time issue
+        return {
+            "installed": False,
+            "path": None,
+            "reason": f"Playwright is not installed ({exc})",
+        }
+    try:
+        with sync_playwright() as playwright:
+            path = playwright.chromium.executable_path
+    except Exception as exc:  # pragma: no cover - host specific
+        return {"installed": False, "path": None, "reason": str(exc)[:300]}
+    installed = bool(path) and Path(path).exists()
+    return {
+        "installed": installed,
+        "path": path,
+        "reason": None
+        if installed
+        else "The browser download is missing from this machine.",
+    }
+
+
+def install_chromium() -> dict[str, Any]:
+    """Download the Chromium build the scanner drives. Roughly 130 MB, once."""
+    if not _INSTALL_LOCK.acquire(blocking=False):
+        return {
+            "ok": False,
+            "message": "A browser download is already running.",
+            "chromium": chromium_status(),
+        }
+    try:
+        command = [sys.executable, "-m", "playwright", "install", "chromium"]
+        try:
+            finished = subprocess.run(  # noqa: S603 - fixed command, no user input
+                command, capture_output=True, text=True, timeout=1800
+            )
+        except subprocess.TimeoutExpired:
+            return {
+                "ok": False,
+                "message": "The browser download timed out after 30 minutes.",
+                "chromium": chromium_status(force=True),
+            }
+        except Exception as exc:  # pragma: no cover - host specific
+            return {
+                "ok": False,
+                "message": f"Could not run the download: {exc}",
+                "chromium": chromium_status(force=True),
+            }
+        status = chromium_status(force=True)
+        output = (finished.stdout or finished.stderr or "").strip().splitlines()
+        ok = finished.returncode == 0 and status["installed"]
+        return {
+            "ok": ok,
+            "message": (
+                "Chromium is ready. Scans can open pages now."
+                if ok
+                else "The download finished but Chromium still is not usable. "
+                "Check the log below."
+            ),
+            "log": output[-8:],
+            "chromium": status,
+        }
+    finally:
+        _INSTALL_LOCK.release()
 
 
 def open_login_window(

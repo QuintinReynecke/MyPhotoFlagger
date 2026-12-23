@@ -148,6 +148,15 @@ Flow: `POST /api/discover` → `DiscoveryManager` (thread) → engines propose p
   reports `metrics.unseen_photo` (the bundled 1863/1860 pair) even when the vault is full, because a
   vault copy alone cannot answer "will it find my child in a new photo?". Keep that metric when
   editing the face step.
+- **The Chromium build can vanish without the code changing.** `/api/health` carries
+  `chromium.installed` (probed via `browser.chromium_status`, cached 60 s, refreshed after a
+  download), and `POST /api/browser/install` runs `sys.executable -m playwright install chromium`
+  single-flight under `browser._INSTALL_LOCK`. `BrowserBanner` shows on every tab while it is
+  missing, because without it every scan dies with `SessionError` before touching a page. When
+  testing that state, move `~/.cache/ms-playwright` aside and restart — do not uninstall.
+- **Never run a verification scan against the live `data/` directory.** Every scan starts clean
+  (`session.clear_earlier_findings`), so a test scan deletes the parent's pending findings. Point
+  `KIDGUARD_DATA_DIR` at a temp dir and start a second server on another port instead.
 - **Match dedupe** is keyed on `(vault_photo_id, page_url)` plus a query-stripped image URL
   (`database.normalize_media_url`) because CDN tokens rotate — otherwise every re-scan of a TikTok
   or Facebook post duplicates the finding. Dismissed findings are skipped by `is_dismissed`.

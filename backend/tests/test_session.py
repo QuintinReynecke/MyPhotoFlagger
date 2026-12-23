@@ -396,3 +396,83 @@ def test_exporting_an_empty_session_writes_nothing():
     import browser
 
     assert browser.export_context_cookies(_FakeContext([])) is None
+
+
+def test_missing_chromium_is_reported_without_launching(monkeypatch):
+    """A wiped browser cache must surface as a fixable state, not a crash."""
+    import browser
+
+    browser._CHROMIUM_CACHE.update(checked_at=0.0, status=None)
+    monkeypatch.setattr(
+        browser,
+        "_probe_chromium",
+        lambda: {"installed": False, "path": None, "reason": "missing"},
+    )
+
+    assert browser.chromium_status(force=True)["installed"] is False
+    # Cached: a second look must not pay for the probe again.
+    calls = []
+    monkeypatch.setattr(
+        browser,
+        "_probe_chromium",
+        lambda: calls.append(1) or {"installed": True, "path": "/x", "reason": None},
+    )
+    assert browser.chromium_status()["installed"] is False
+    assert calls == []
+
+
+def test_install_chromium_reports_success_and_refreshes_status(monkeypatch):
+    import subprocess
+
+    import browser
+
+    browser._CHROMIUM_CACHE.update(checked_at=0.0, status=None)
+    monkeypatch.setattr(
+        browser,
+        "_probe_chromium",
+        lambda: {"installed": True, "path": "/x/chrome", "reason": None},
+    )
+    seen = {}
+
+    def fake_run(command, **kwargs):
+        seen["command"] = command
+        return subprocess.CompletedProcess(command, 0, "done", "")
+
+    monkeypatch.setattr(browser.subprocess, "run", fake_run)
+
+    result = browser.install_chromium()
+
+    assert result["ok"] is True
+    assert result["chromium"]["installed"] is True
+    assert seen["command"][1:] == ["-m", "playwright", "install", "chromium"]
+
+
+def test_install_chromium_will_not_run_twice_at_once(monkeypatch):
+    import browser
+
+    assert browser._INSTALL_LOCK.acquire(blocking=False)
+    try:
+        result = browser.install_chromium()
+    finally:
+        browser._INSTALL_LOCK.release()
+
+    assert result["ok"] is False
+    assert "already running" in result["message"]
+
+
+def test_health_reports_the_browser_build(monkeypatch):
+    import browser
+    import main
+    from fastapi.testclient import TestClient
+
+    browser._CHROMIUM_CACHE.update(checked_at=0.0, status=None)
+    monkeypatch.setattr(
+        browser,
+        "_probe_chromium",
+        lambda: {"installed": True, "path": "/x/chrome", "reason": None},
+    )
+
+    with TestClient(main.app) as client:
+        body = client.get("/api/health").json()
+
+    assert body["chromium"]["installed"] is True

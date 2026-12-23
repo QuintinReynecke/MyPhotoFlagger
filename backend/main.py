@@ -557,7 +557,13 @@ def health() -> dict[str, Any]:
         "visual_pack": models.visual_available(),
         "sources": database.source_health(),
         "session": browser_module.session_status(database.get_settings()),
+        "chromium": browser_module.chromium_status(),
     }
+
+
+@app.post("/api/browser/install")
+async def install_browser() -> dict[str, Any]:
+    return await run_in_threadpool(browser_module.install_chromium)
 
 
 @app.get("/api/settings")
