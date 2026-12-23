@@ -47,8 +47,11 @@ React/Vite/Tailwind dashboard. Nothing may leave the machine: no cloud APIs, no 
   resized re-posts that pHash drifts away from; `pdq_distance`/`pdq_quality` travel into the
   evidence metadata.
 - `backend/snapshot.py` — one-file page copy kept with each finding: `page.content()` with every
-  `<img>` fetched through the browser context, shrunk to 900 px and inlined as a JPEG data URI
-  (`srcset` dropped so no remote URL survives). Saved as `snapshot_*.html`, copied into the evidence
+  `<img>` fetched through the browser context, shrunk to 900 px and inlined as a JPEG data URI.
+  Tags are rewritten whole: `srcset` and `data-src`/`data-original` are dropped, a lazy URL is
+  promoted to `src` first, and CSS `background-image: url(...)` is inlined too — a live scan showed
+  that matching `\bsrc` in isolation read `data-src` as `src` and left a relative URL behind, which
+  made the "self-contained" file depend on a page that may already be gone. Saved as `snapshot_*.html`, copied into the evidence
   bag as `page_snapshot.html`, and served as an attachment via `?kind=snapshot` so saved HTML never
   executes in the dashboard's origin.
 - `backend/faces_opencv.py` — second face engine: YuNet detector + SFace 128-d recogniser from
@@ -169,6 +172,12 @@ Flow: `POST /api/discover` → `DiscoveryManager` (thread) → engines propose p
   then bump the version. `init_db` must **not** seed `settings_version`: seeding it on an old
   database makes the stored version look current and hides the upgrade. Any new default correction
   needs an entry plus a test in `tests/test_database.py`.
+- **`_process_image` returns `ImageOutcome`, never a bare tuple.** It grew a page-copy field, and
+  both hand-unpacked call sites broke silently: the feed walk stopped after its first finding and
+  the paste-a-link scan raised `TypeError` behind a 502. Named fields make the next field free.
+- **A stub page must not record `ok`.** `STUB_PLATFORMS` + `STUB_IMAGE_LIMIT` catch a platform that
+  serves a handful of pictures to logged-out visitors; that path now writes `partial` (and a note),
+  because a green tick on a profile nobody read is the one thing a monitoring tool must not show.
 - **The face-check cap is per page, not per scan** (`max_faces_per_page`, default 400, counts
   *images* that get a face pass, up to 5 faces each). Photos past the cap are still hash-checked,
   and `Scanner._note_face_budget` logs that once per page — a narrowing must never be silent.

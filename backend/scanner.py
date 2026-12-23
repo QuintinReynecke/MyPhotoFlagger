@@ -18,7 +18,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlparse
 
 import browser as browser_module
@@ -210,6 +210,14 @@ class _PostScreenshotPage:
 # is how a parent concludes the tool is broken.
 STUB_PLATFORMS = {"facebook", "instagram"}
 STUB_IMAGE_LIMIT = 25
+
+
+class ImageOutcome(NamedTuple):
+    """What one checked image produced, so call sites cannot mis-unpack it."""
+
+    screenshot_rel: str | None
+    snapshot_rel: str | None
+    face_budget: int
 
 
 class _RobotsBlocked(Exception):
@@ -480,7 +488,7 @@ class Scanner:
             )
             if result is None:
                 continue
-            _, face_budget = result
+            face_budget = result.face_budget
             found += 1
         note = walked.summary()
         self.log("info", f"{label}: {note}; {found} finding(s)")
@@ -813,7 +821,9 @@ class Scanner:
                 )
                 if result is None:
                     continue
-                screenshot_rel, page_snapshot_rel, face_budget = result
+                screenshot_rel = result.screenshot_rel
+                page_snapshot_rel = result.snapshot_rel
+                face_budget = result.face_budget
                 found += 1
             return found, processed, "", login_wall, False
         finally:
@@ -988,7 +998,7 @@ class Scanner:
         capture: dict[str, Any] | None = None,
         *,
         page_snapshot_rel: str | None = None,
-    ) -> tuple[str | None, str | None, int] | None:
+    ) -> ImageOutcome | None:
         url = self._absolute_url(
             candidate.get("url", ""), snapshot.get("pageUrl") or entry["url"]
         )
@@ -1156,7 +1166,7 @@ class Scanner:
                 f"{label}: MATCH — {match['match_type']} ({match['confidence']:.1f}%) "
                 f"for {(entry_for_match or {}).get('filename') or 'your photo'} at {url}",
             )
-            return screenshot_rel, page_snapshot_rel, face_budget
+            return ImageOutcome(screenshot_rel, page_snapshot_rel, face_budget)
         finally:
             try:
                 tmp_path.unlink(missing_ok=True)
