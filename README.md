@@ -245,7 +245,23 @@ Each platform gets its own plan, because each one hides public content different
 | Reddit | `old.reddit.com` and the public `.json` listing | post images and previews |
 | Anything else | the URL itself | `<img>`, CSS backgrounds, `og:image`, `twitter:image`, `image_src` |
 
-Four things make this work in practice:
+A browser only sees the first screen of a profile, so a scan first **walks the public feed**
+(`backend/deepwalk.py`) the way the site's own app does. Measured on this machine:
+
+| Feed | One page (old behaviour) | Whole-feed walk |
+| --- | --- | --- |
+| Pinterest board, 364 pins | 120 images, first screen only | **300 pins per scan**, full-size originals; next scan continues at 301 |
+| TikTok profile | ~70 cover images | every cover in the profile, with the post URL for each |
+| Reddit user/subreddit | one page of posts | paginated `.json` listing, 100 posts per request |
+| Instagram profile | 5–22 images from the embed stub | the profile's posts, **with your own session** |
+| Facebook page | 2 photos from the plugin | the page's photo albums, **with your own session** |
+
+Each source keeps a cursor: a scan that stops at post 300 continues at 301 next time, and once a
+feed is exhausted the next scan starts again from the newest post, so new uploads are never missed.
+Every scan reports how far it went — `120 images checked from 300 posts of ~364 walked` — and when a
+platform refuses visitors it says so instead of reporting an empty feed.
+
+Four more things make this work in practice:
 
 1. **Check access first.** The Scan tab has *Check access before you scan*: it opens the URL with
    the platform's plan and reports, without downloading photos, how many images an anonymous
@@ -260,7 +276,13 @@ Four things make this work in practice:
    *Check one image you already found* — KidGuard downloads that single image, runs the same pHash
    and face comparison, and files the finding with the page URL you supply.
 
-4. **The adapters learn.** Every scan records which entry point (public page, plugin, embed, JSON…)
+4. **The walk is polite and open source.** Feed walking uses `yt-dlp` (TikTok, Pinterest) and
+   `gallery-dl` (Instagram, Facebook), both local, both with a configurable pause between requests
+   (`Posts per source` and the page delay in *Scan settings*). Nothing is uploaded: the engines only
+   fetch public pages, and when your own session is used its cookies are copied to
+   `data/session/cookies.txt` (mode 0600, git-ignored) for those local tools.
+
+5. **The adapters learn.** Every scan records which entry point (public page, plugin, embed, JSON…)
    actually returned images for that platform, and the next scan tries those first. A source that
    keeps coming back empty is listed under *Source health* in the Scan tab with a plain-language
    hint, so a silent redesign shows up as a warning instead of a quiet gap in coverage. Adapters also
@@ -279,7 +301,8 @@ activity log keeps only the real error markers (`invalid`, `suspicious`, `not fo
 | Public TikTok profile | works — covers and profile media are in the page payload |
 | Public Facebook page/post | works via the plugin; some pages still hide the timeline |
 | Public Instagram post | works via the embed view |
-| Instagram profile grid | partial — the embed shows only part of the grid |
+| Instagram profile grid | anonymous: stub only → whole-feed walk with your own session |
+| Pinterest board | works — whole board walked, 300 pins per scan by default |
 | Friends-only / private pages | blocked → use own session or the manual image check |
 
 ---
@@ -529,6 +552,7 @@ kidguard-local/
 │   ├── session.py          # One-button flow: uploads kept until the parent finishes the session
 │   ├── scanner.py          # Playwright scanner, image fetch, evidence capture
 │   ├── platforms.py        # Per-platform scan plans (Facebook/Instagram/TikTok/…)
+│   ├── deepwalk.py         # Whole-feed walking via yt-dlp / gallery-dl / public .json
 │   ├── sources.py          # The site roster: defaults, add/clear, per-row status
 │   ├── browser.py          # Browser launch, session handling, network filters
 │   ├── probe.py            # "Check public access" probes
@@ -544,7 +568,7 @@ kidguard-local/
 │       ├── api.js
 │       └── components/     # VaultManager, DiscoverPanel, WatchlistManager, ScanRunner,
 │                           # AccessPanel, MatchReviewTable, ui
-├── data/                   # git-ignored: vault, evidence, database, browser_profile
+├── data/                   # git-ignored: vault, evidence, database, browser_profile, session
 ├── start.sh / start.bat    # one-command launchers
 └── README.md
 ```

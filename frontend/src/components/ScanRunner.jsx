@@ -11,6 +11,7 @@ import {
   Icon,
   SectionHeading,
   Spinner,
+  Switch,
   inputClass,
   useToast,
 } from "./ui";
@@ -509,6 +510,51 @@ export default function ScanRunner({
                 updateSetting("phash_hamming_threshold", Number(value))
               }
             />
+            <div className="md:col-span-2 rounded-xl border border-line-soft bg-paper px-3 py-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
+                    Whole-feed walk
+                  </p>
+                  <p className="mt-1 text-xs leading-snug text-ink-soft">
+                    Reads the profile the way the site's own app does, so a scan
+                    reaches far past the first screen. Works anonymously on
+                    TikTok, Pinterest and Reddit; Instagram and Facebook need
+                    your own session. Each scan continues where the last one
+                    stopped.
+                  </p>
+                </div>
+                <Switch
+                  checked={Boolean(settings.deep_walk)}
+                  onChange={(next) => updateSetting("deep_walk", next)}
+                  label="Walk the whole public feed"
+                />
+              </div>
+              <div className="mt-3 grid gap-4 sm:grid-cols-2">
+                <Field
+                  label="Posts per source"
+                  htmlFor="deep-walk-limit"
+                  hint="How far one scan walks (20–2000)"
+                >
+                  <input
+                    id="deep-walk-limit"
+                    type="number"
+                    min={20}
+                    max={2000}
+                    step={10}
+                    className={inputClass}
+                    disabled={!settings.deep_walk}
+                    value={settings.deep_walk_limit}
+                    onChange={(event) =>
+                      updateSetting(
+                        "deep_walk_limit",
+                        Number(event.target.value),
+                      )
+                    }
+                  />
+                </Field>
+              </div>
+            </div>
             <details className="md:col-span-2">
               <summary className="cursor-pointer text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
                 Advanced scan limits

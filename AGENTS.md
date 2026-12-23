@@ -195,3 +195,24 @@ Flow: `POST /api/discover` → `DiscoveryManager` (thread) → engines propose p
   a real local HTTP server, so never stub Playwright.
 - Frontend is plain JS + Tailwind v4 (`@tailwindcss/vite`); no component library, icons come from
   the local `Icon` map in `components/ui.jsx`.
+
+## Feed walking (coverage beyond page one)
+
+- **A page is not a profile.** Headless Chromium sees the first screen; a scan therefore walks the
+  public feed first via `backend/deepwalk.py` (`deep_walk` setting, default on). Engine per platform:
+  `yt-dlp` for TikTok and Pinterest, `gallery-dl` for Instagram/Facebook (needs the parent's own
+  session, exported to `data/session/cookies.txt` by `browser.export_context_cookies`), public
+  `.json` for Reddit. Measured: a 364-pin Pinterest board walked 300 pins per scan vs a 120-image
+  page cap; TikTok covers all come back with their post URLs.
+- **Cursors, not re-reads.** `database.save_cursor/get_cursor` (`source_cursors` table) remembers the
+  position; `_walk_feed` continues there and resets to 0 when a feed is exhausted so the newest posts
+  are always re-read. Do not "improve" this by always restarting at 1 — that is what the cursor is for.
+- **Screenshots are lazy.** Walked images are checked without a browser page; `_PostScreenshotPage`
+  opens the post only when evidence is actually captured. Keep it that way: 300 page loads per scan
+  is not acceptable politeness.
+- **Never report an empty feed for a refused one.** `WalkResult.needs_session` + `note` carry the
+  reason (no session, expired session, blocked). UI/API must show the reason (`sites.last_walked`,
+  `last_walk_total`, `last_message`), because "scanned 22 images" without context was the exact
+  complaint that started this work.
+- Live tests are marked `live` (deselected by default): `pytest -m live backend/tests/test_deepwalk.py`
+  reaches the real Pinterest/TikTok/gallery-dl endpoints.
