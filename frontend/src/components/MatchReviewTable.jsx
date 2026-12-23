@@ -58,6 +58,8 @@ export default function MatchReviewTable({ onChanged, highlightId, embedded = fa
   const [clearOpen, setClearOpen] = useState(false);
   const [clearBusy, setClearBusy] = useState(false);
 
+  const [lastScan, setLastScan] = useState(null);
+
   const load = useCallback(async () => {
     try {
       const body = await api.get("/api/matches?status=all");
@@ -66,6 +68,12 @@ export default function MatchReviewTable({ onChanged, highlightId, embedded = fa
       toast.push(`Could not load findings: ${error.message}`, "error");
     } finally {
       setLoading(false);
+    }
+    try {
+      const stats = await api.get("/api/stats");
+      setLastScan(stats.last_scan || null);
+    } catch {
+      /* the notice is a bonus, not a requirement */
     }
   }, [toast]);
 
@@ -83,6 +91,17 @@ export default function MatchReviewTable({ onChanged, highlightId, embedded = fa
   useEffect(() => {
     setSelected([]);
   }, [filter]);
+
+  const coverageNotice = useMemo(() => {
+    if (!lastScan || !lastScan.login_walls) return null;
+    const pictures = lastScan.images_scanned || 0;
+    return (
+      `The last scan checked ${pictures} picture${pictures === 1 ? "" : "s"}, but ` +
+      "Facebook and Instagram only show visitors part of a profile. The rest " +
+      "sits behind a login, so a photo there stays invisible until you scan " +
+      "with your own account."
+    );
+  }, [lastScan]);
 
   const counts = useMemo(
     () => ({
@@ -273,6 +292,25 @@ export default function MatchReviewTable({ onChanged, highlightId, embedded = fa
           </div>
         }
       />
+
+      {coverageNotice ? (
+        <div className="flex flex-col gap-2 rounded-xl border border-amber/40 bg-amber-soft/60 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <p className="flex items-start gap-2 text-[13px] leading-snug text-ink-soft">
+            <Icon name="lock" className="mt-0.5 size-4 shrink-0 text-amber" />
+            <span>{coverageNotice}</span>
+          </p>
+          <Button
+            size="sm"
+            variant="secondary"
+            icon="radar"
+            onClick={() => {
+              window.location.hash = "#scan";
+            }}
+          >
+            Scan with my account
+          </Button>
+        </div>
+      ) : null}
 
       <div className="flex flex-wrap gap-1.5 rounded-xl border border-line bg-white p-1.5">
         {FILTERS.map((tab) => (

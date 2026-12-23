@@ -21,14 +21,31 @@ def test_detect_maps_hosts_to_platforms():
     )
 
 
-def test_facebook_page_plan_prefers_the_public_plugin():
+def test_facebook_profile_plan_starts_with_the_photo_grid():
+    """The photo tab is the only view a logged-out visitor gets the grid from."""
     attempts = platforms.plan("https://www.facebook.com/littlesprouts")
-    assert attempts[0].tier == "plugin"
-    assert "plugins/page.php" in attempts[0].url
-    assert "href=https%3A%2F%2Fwww.facebook.com%2Flittlesprouts" in attempts[0].url
+    assert attempts[0].tier == "photos"
+    assert attempts[0].url == "https://www.facebook.com/littlesprouts/photos"
+    assert attempts[1].url == "https://www.facebook.com/littlesprouts/photos_by"
     tiers = [attempt.tier for attempt in attempts]
-    assert tiers == ["plugin", "public", "mobile"]
+    assert tiers == ["photos", "photos", "plugin", "public", "mobile"]
+    plugin = attempts[2]
+    assert "plugins/page.php" in plugin.url
+    assert "href=https%3A%2F%2Fwww.facebook.com%2Flittlesprouts" in plugin.url
     assert attempts[-1].url == "https://mbasic.facebook.com/littlesprouts"
+
+
+def test_facebook_numeric_profile_plan_uses_the_sk_parameter():
+    attempts = platforms.plan("https://www.facebook.com/profile.php?id=1000123")
+    assert attempts[0].tier == "photos"
+    assert (
+        attempts[0].url == "https://www.facebook.com/profile.php?id=1000123&sk=photos"
+    )
+
+
+def test_facebook_post_plan_skips_the_photo_grid():
+    attempts = platforms.plan("https://www.facebook.com/littlesprouts/posts/123")
+    assert all(attempt.tier != "photos" for attempt in attempts)
 
 
 def test_facebook_post_plan_uses_post_plugin_then_original():

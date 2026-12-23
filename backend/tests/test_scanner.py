@@ -470,7 +470,9 @@ def test_feed_walk_without_a_reachable_feed_still_scans_the_page(
 
 def test_face_check_allowance_running_out_is_reported(site, vaulted_child):
     """Photos past the cap must still be hash-checked, and the gap must be logged."""
-    entry = database.add_watchlist_entry("Daycare with many photos", f"{site}/index.html")
+    entry = database.add_watchlist_entry(
+        "Daycare with many photos", f"{site}/index.html"
+    )
     settings = database.get_settings()
     logs: list[tuple[str, str]] = []
     runner = scanner.Scanner(
@@ -497,3 +499,32 @@ def test_face_check_allowance_running_out_is_reported(site, vaulted_child):
     assert outcome.matches_found >= 1
     matches = database.list_matches(status="all")
     assert all(match["match_type"] != "facial" for match in matches)
+
+
+def test_summary_says_a_stub_is_not_the_profile():
+    """Three pictures from Facebook must not read as "we checked the profile"."""
+    runner = scanner.Scanner(settings={}, vault_index=[])
+    runner.outcome.images_scanned = 3
+    runner.outcome.pages_scanned = 1
+    runner.outcome.login_walls = 1
+    runner.outcome.notes.append(
+        "Facebook showed only 3 picture(s), so this was not a real look at the profile."
+    )
+
+    message = runner._summary_message()
+
+    assert "0 match(es) found" in message
+    assert "only 3 picture(s)" in message
+    assert "not a real look" in message
+
+
+def test_summary_mentions_the_session_when_a_wall_limited_the_scan():
+    runner = scanner.Scanner(settings={}, vault_index=[])
+    runner.outcome.images_scanned = 84
+    runner.outcome.pages_scanned = 1
+    runner.outcome.login_walls = 1
+
+    message = runner._summary_message()
+
+    assert "only part of its content" in message
+    assert "Use my own browser session" in message

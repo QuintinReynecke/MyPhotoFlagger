@@ -202,6 +202,13 @@ class _PostScreenshotPage:
                 pass
 
 
+# Sites that serve a stub to logged-out visitors. A handful of pictures from
+# these is not a scan of the profile, and saying "0 matches" without saying that
+# is how a parent concludes the tool is broken.
+STUB_PLATFORMS = {"facebook", "instagram"}
+STUB_IMAGE_LIMIT = 25
+
+
 class ScanStopped(Exception):
     """Raised internally when the parent presses Stop."""
 
@@ -215,6 +222,8 @@ class ScanOutcome:
     login_walls: int = 0
     status: str = "completed"
     message: str = ""
+    # Plain sentences about coverage that the summary should carry to the parent.
+    notes: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -317,7 +326,24 @@ class Scanner:
                 context.close()
                 if browser is not None:
                     browser.close()
+        if self.outcome.status == "completed":
+            self.outcome.message = self._summary_message()
         return self.outcome
+
+    def _summary_message(self) -> str:
+        text = (
+            f"Scanned {self.outcome.images_scanned} images across "
+            f"{self.outcome.pages_scanned} page(s) — "
+            f"{self.outcome.matches_found} match(es) found."
+        )
+        if self.outcome.notes:
+            text += " " + " ".join(self.outcome.notes[:2])
+        elif self.outcome.login_walls and not self.settings.get("use_own_session"):
+            text += (
+                " A site showed only part of its content because nobody was signed "
+                "in — turn on “Use my own browser session” to see the rest."
+            )
+        return text
 
     # ------------------------------------------------------------------ #
     # Browser plumbing
@@ -405,9 +431,7 @@ class Scanner:
             )
 
         cap = int(self.settings.get("max_images_per_page", 120))
-        face_budget = int(
-            self.settings.get("max_faces_per_page", DEFAULT_FACE_CHECKS)
-        )
+        face_budget = int(self.settings.get("max_faces_per_page", DEFAULT_FACE_CHECKS))
         checked = 0
         found = 0
         for item in walked.items:
@@ -530,7 +554,7 @@ class Scanner:
                     wall_banner = True
                     # Plugin/embed/JSON views always carry a login prompt in their
                     # chrome; only the site's own page makes a scan "partial".
-                    wall_limits_scan = attempt.tier in {"public", "mobile"}
+                    wall_limits_scan = attempt.tier in {"public", "mobile", "photos"}
                 if message:
                     messages.append(message)
                 if found:
@@ -575,6 +599,10 @@ class Scanner:
                         "own-session mode can read more.",
                     )
             elif success_wall:
+                # The site's own view was gated, but the plugin/photo grid still
+                # gave us pictures. Count it: the parent should know this scan saw
+                # a partial view, not the whole feed.
+                self.outcome.login_walls += 1
                 messages.append("Login wall encountered - partial scan")
                 self.log("warn", f"{label}: Login wall encountered - partial scan")
             elif wall_banner and checked:
@@ -583,10 +611,27 @@ class Scanner:
                     f"{label}: a login banner was visible, but {checked} public image(s) "
                     "were still checked.",
                 )
+            stub = platform.key in STUB_PLATFORMS and checked < STUB_IMAGE_LIMIT
+            if stub:
+                if not (blocked_by_wall or success_wall):
+                    self.outcome.login_walls += 1
+                note = (
+                    f"{platform.name} showed only {checked} picture(s), so this was "
+                    "not a real look at the profile — wait a few minutes and scan "
+                    "again, or turn on “Use my own browser session”."
+                )
+                self.outcome.notes.append(note)
+                messages.append(note)
+                self.log(
+                    "warn",
+                    f"{label}: {platform.name} served a stub ({checked} image(s)) — "
+                    "the profile was not really read.",
+                )
+
             database.record_source_outcome(
                 platform.key,
                 images=checked,
-                walls=bool(blocked_by_wall or success_wall),
+                walls=bool(blocked_by_wall or success_wall or stub),
                 tiers=tier_counts,
             )
             if entry.get("id") is not None:
@@ -661,9 +706,13 @@ class Scanner:
                     pass
 
             time.sleep(0.4)
+            # Check for the gate before dismissing it: a "See more on Facebook"
+            # dialog is the site telling us we are seeing a partial view, and the
+            # text disappears with the dialog.
+            walled_on_arrival = self._login_wall(page, platform.key)
             self._dismiss_popups(page, label)
 
-            login_wall = self._login_wall(page, platform.key)
+            login_wall = walled_on_arrival or self._login_wall(page, platform.key)
             if login_wall:
                 self.log(
                     "warn",
@@ -708,8 +757,8 @@ class Scanner:
             processed = 0
             found = 0
             face_budget = int(
-            self.settings.get("max_faces_per_page", DEFAULT_FACE_CHECKS)
-        )
+                self.settings.get("max_faces_per_page", DEFAULT_FACE_CHECKS)
+            )
             for candidate in candidates:
                 if self._stopped():
                     raise ScanStopped
@@ -986,9 +1035,7 @@ class Scanner:
                 and entry_for_match.get("face_count", 0) > 0
                 and face_engine_ready
             ):
-                self._note_face_budget(
-                    label, snapshot.get("pageUrl") or entry["url"]
-                )
+                self._note_face_budget(label, snapshot.get("pageUrl") or entry["url"])
 
             if match is None and face_engine_ready and face_budget > 0:
                 analysis.faces = vision_engine.detect_faces(image, max_faces=5)
@@ -998,9 +1045,7 @@ class Scanner:
                         analysis, self.vault_index, self.settings
                     )
             elif match is None and face_engine_ready:
-                self._note_face_budget(
-                    label, snapshot.get("pageUrl") or entry["url"]
-                )
+                self._note_face_budget(label, snapshot.get("pageUrl") or entry["url"])
 
             # Last resort: the optional DINOv2 pack compares composition, which
             # survives crops, flips and screenshots that defeat both hashes and

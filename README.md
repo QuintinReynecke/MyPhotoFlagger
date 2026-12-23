@@ -238,7 +238,7 @@ Each platform gets its own plan, because each one hides public content different
 
 | Platform | What KidGuard opens | What it can read |
 | --- | --- | --- |
-| Facebook page/post | the public **page plugin** / **post plugin**, then the normal page, then `mbasic` | plugin feed photos and the page's public timeline |
+| Facebook page/profile | the **photo grid** (`/photos`, `/photos_by`), then the public **page plugin** / **post plugin**, then the normal page, then `mbasic` | the account's public photo grid — 80 to 200 pictures — instead of the 5 to 11 the front page shows |
 | Instagram profile | the public **profile embed**, then the profile page | embed grid photos (`display_url`/`cdninstagram` links) |
 | Instagram post | the **captioned embed**, then the post page | the post's own photo(s) |
 | TikTok profile | the public profile page | `originCover`/`cover` images from `__UNIVERSAL_DATA_FOR_REHYDRATION__`, plus XHR payloads |
@@ -254,7 +254,20 @@ A browser only sees the first screen of a profile, so a scan first **walks the p
 | TikTok profile | ~70 cover images | every cover in the profile, with the post URL for each |
 | Reddit user/subreddit | one page of posts | paginated `.json` listing, 100 posts per request |
 | Instagram profile | 5–22 images from the embed stub | the profile's posts, **with your own session** |
-| Facebook page | 2 photos from the plugin | the page's photo albums, **with your own session** |
+| Facebook page | 2 photos from the plugin | the photo grid (80–200 pictures); the whole timeline and albums **with your own session** |
+
+Two things about Facebook are worth knowing before you judge a result.
+
+The **front page of a profile is not the profile.** Logged out, Facebook shows the avatar, the
+cover and a "See more on Facebook" dialog: 5 to 11 pictures, none of them the ones you are looking
+for. The photo grid behind that dialog is public and dismissible, so KidGuard opens `/photos` first
+and closes the dialog. The same profile URL went from 11 pictures checked to 84–201.
+
+Facebook also **clamps an IP address** after a burst of page loads, and then serves a login page
+instead of the grid. When that happens the scan no longer reports "0 matches" as if the profile
+were clean: it says `Facebook showed only 3 picture(s), so this was not a real look at the profile`,
+and the findings page keeps that sentence in view. Wait a few minutes and scan again, or turn on
+`Use my own browser session`.
 
 Each source keeps a cursor: a scan that stops at post 300 continues at 301 next time, and once a
 feed is exhausted the next scan starts again from the newest post, so new uploads are never missed.

@@ -480,6 +480,38 @@ def account_hint(platform_key: str, html: str) -> str:
 _FB_POST_MARKERS = ("/photo", "/posts/", "/permalink", "/videos/", "/reel/", "/watch")
 
 
+def _facebook_photo_attempts(url: str) -> list[Attempt]:
+    """The photo tab is the richest view a logged-out visitor gets.
+
+    Facebook renders the profile/page photo grid behind a dismissible "See more
+    on Facebook" dialog: the pictures are there, the plain profile URL is not
+    where they live. Scanning the tab first is the difference between a handful
+    of avatars and the actual photo grid.
+    """
+    parsed = urlparse(url)
+    path = parsed.path.rstrip("/")
+    if path.endswith("profile.php"):
+        ids = dict(parse_qsl(parsed.query)).get("id")
+        if not ids:
+            return []
+        base = f"https://www.facebook.com/profile.php?id={ids}"
+        return [
+            Attempt(
+                f"{base}&sk=photos", "photos", "Public photo grid (no login needed)"
+            ),
+            Attempt(f"{base}&sk=photos_by", "photos", "Public photo grid, by date"),
+        ]
+    segments = [part for part in path.split("/") if part]
+    if segments and segments[0] not in _RESERVED_SEGMENTS:
+        # ``/someone/about`` still means the profile at ``/someone``.
+        base = f"https://www.facebook.com/{segments[0]}"
+        return [
+            Attempt(f"{base}/photos", "photos", "Public photo grid (no login needed)"),
+            Attempt(f"{base}/photos_by", "photos", "Public photo grid, by date"),
+        ]
+    return []
+
+
 def _facebook_plan(url: str) -> list[Attempt]:
     parsed = urlparse(url)
     path = parsed.path
@@ -495,6 +527,7 @@ def _facebook_plan(url: str) -> list[Attempt]:
             Attempt(url, "public", "Original post page"),
         ]
 
+    attempts: list[Attempt] = list(_facebook_photo_attempts(url))
     page_plugin = "https://www.facebook.com/plugins/page.php?" + urlencode(
         {
             "href": url,
@@ -507,7 +540,7 @@ def _facebook_plan(url: str) -> list[Attempt]:
             "show_facepile": "false",
         }
     )
-    attempts = [
+    attempts += [
         Attempt(page_plugin, "plugin", "Public page plugin (no login needed)"),
         Attempt(url, "public", "Original page"),
     ]

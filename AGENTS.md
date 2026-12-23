@@ -24,6 +24,9 @@ React/Vite/Tailwind dashboard. Nothing may leave the machine: no cloud APIs, no 
   gate, sitemap/link expansion, and `DiscoveryManager` (one background job: discover → scan).
 - `backend/scanner.py` — Playwright scan loop: scroll, collect `<img>`, download, match, evidence.
 - `backend/sources.py` — the site roster: default sites, add/clear/restore, per-row status.
+- `backend/scanner.py` — `STUB_PLATFORMS`/`STUB_IMAGE_LIMIT` flag a logged-out Facebook/Instagram
+  stub (fewer than 25 images) as "not a real look", counted in `login_walls` and carried into the
+  scan summary, so a clamped IP never reads as a clean profile.
 - `backend/platforms.py` — per-platform scan plans + HTML/JSON image extraction (Facebook,
   Instagram, TikTok, X, Reddit, Pinterest, YouTube, generic web), login-wall signals, account hints.
 - `backend/browser.py` — Chromium launch/context, own-session profile + cookies, media/font routing.
