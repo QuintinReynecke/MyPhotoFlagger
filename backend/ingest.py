@@ -394,7 +394,9 @@ def _images_from_html(text: str, base: Path | None) -> list[Path]:
     found: list[Path] = []
     if base is None:
         return found
-    for match in re.finditer(r"""(?:src|href)=["']([^"']+\.(?:jpe?g|png|webp|gif))""", text, re.I):
+    for match in re.finditer(
+        r"""(?:src|href)=["']([^"']+\.(?:jpe?g|png|webp|gif))""", text, re.I
+    ):
         candidate = (base / match.group(1)).resolve()
         if candidate.is_file() and candidate not in found:
             found.append(candidate)
@@ -438,7 +440,9 @@ def _images_from_zip(archive: zipfile.ZipFile) -> tuple[list[tuple[bytes, str]],
     return images, html
 
 
-def process_archive(path: Path, *, platform: str = "", label: str = "") -> dict[str, Any]:
+def process_archive(
+    path: Path, *, platform: str = "", label: str = ""
+) -> dict[str, Any]:
     """Score a page the parent saved, without opening any network connection."""
     settings = database.get_settings()
     vault_index = database.vault_index()

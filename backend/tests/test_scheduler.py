@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import database
-import pytest
 from scheduler import Scheduler
 
 
@@ -84,8 +83,11 @@ def test_job_errors_are_recorded_not_raised():
 
 def test_status_endpoint_reports_state(client):
     database.update_settings(
-        {"scheduler_enabled": True, "scheduler_interval_minutes": 120,
-         "text_pivot_keywords": "Little Sprouts"}
+        {
+            "scheduler_enabled": True,
+            "scheduler_interval_minutes": 120,
+            "text_pivot_keywords": "Little Sprouts",
+        }
     )
     response = client.get("/api/scheduler")
     assert response.status_code == 200

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import database
-import pytest
 import text_pivot
 
 RESULT_HTML = """
@@ -51,7 +50,9 @@ def test_duckduckgo_redirect_links_are_unwrapped():
 
 def test_duckduckgo_results_are_parsed(monkeypatch):
     monkeypatch.setattr(text_pivot, "_pace", lambda: None)
-    monkeypatch.setattr(text_pivot, "_get", lambda url, params=None: _Response(RESULT_HTML))
+    monkeypatch.setattr(
+        text_pivot, "_get", lambda url, params=None: _Response(RESULT_HTML)
+    )
 
     results = text_pivot.search_duckduckgo("sports day", limit=10)
 

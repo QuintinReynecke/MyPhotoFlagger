@@ -1554,9 +1554,7 @@ def save_reference(vault_entry: dict[str, Any] | None) -> str | None:
 
 def save_matched_image(image: Any) -> str:
     stamp = time.strftime("%Y%m%d_%H%M%S")
-    target = (
-        paths.pending_evidence_dir() / f"match_{stamp}_{uuid.uuid4().hex[:8]}.jpg"
-    )
+    target = paths.pending_evidence_dir() / f"match_{stamp}_{uuid.uuid4().hex[:8]}.jpg"
     target.parent.mkdir(parents=True, exist_ok=True)
     copy = image.copy()
     copy.thumbnail((2400, 2400), Image.LANCZOS)

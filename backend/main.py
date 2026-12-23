@@ -1118,8 +1118,9 @@ def _scheduled_discovery() -> dict[str, Any]:
 scheduler = scheduler_module.Scheduler(
     run_scans=_scheduled_scan,
     run_discovery=_scheduled_discovery,
-    is_busy=lambda: scan_manager.is_running()
-    or discovery_module.discovery_manager.is_running(),
+    is_busy=lambda: (
+        scan_manager.is_running() or discovery_module.discovery_manager.is_running()
+    ),
 )
 
 
@@ -1176,7 +1177,9 @@ def _require_local_caller(request: Request) -> None:
 
 
 def _require_ingest_token(request: Request) -> None:
-    header = request.headers.get("authorization") or request.headers.get("x-kidguard-token")
+    header = request.headers.get("authorization") or request.headers.get(
+        "x-kidguard-token"
+    )
     if not ingest_module.token_matches(header):
         raise HTTPException(
             status_code=401,

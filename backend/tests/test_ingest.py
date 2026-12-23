@@ -11,7 +11,6 @@ import database
 import ingest
 import main
 import pytest
-from PIL import Image
 
 
 def _data_url(path: Path) -> str:
@@ -32,7 +31,9 @@ def _capture_payload(face_a: Path, *, url="https://public.example/profile") -> d
         "page_title": "Grandma's public page",
         "account_name": "grandma.public",
         "platform": "facebook",
-        "images": [{"url": "https://cdn.example/leak.jpg", "data_url": _data_url(face_a)}],
+        "images": [
+            {"url": "https://cdn.example/leak.jpg", "data_url": _data_url(face_a)}
+        ],
     }
 
 
@@ -54,7 +55,9 @@ def test_capture_with_a_wrong_token_is_refused(client, face_a, vaulted_child):
     assert response.status_code == 401
 
 
-def test_capture_from_another_machine_is_refused(client, monkeypatch, face_a, vaulted_child):
+def test_capture_from_another_machine_is_refused(
+    client, monkeypatch, face_a, vaulted_child
+):
     monkeypatch.setattr(ingest, "is_local_client", lambda host: False)
     response = client.post(
         "/api/ingest/browser-capture",
@@ -155,7 +158,9 @@ def test_capture_with_no_usable_images_says_it_proved_nothing(client, vaulted_ch
 def test_zip_archive_import_scores_its_images(client, face_a, vaulted_child):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("page.html", "<html><head><title>Daycare trip</title></head></html>")
+        archive.writestr(
+            "page.html", "<html><head><title>Daycare trip</title></head></html>"
+        )
         archive.writestr("photos/leak.jpg", face_a.read_bytes())
     response = client.post(
         "/api/ingest/archive",
@@ -240,8 +245,6 @@ def test_capture_images_are_not_left_in_the_temp_folder(client, face_a, vaulted_
         headers={"Authorization": f"Bearer {ingest.local_token()}"},
     )
     leftovers = [
-        item
-        for item in paths.tmp_scan_dir().glob("capture_*")
-        if item.is_file()
+        item for item in paths.tmp_scan_dir().glob("capture_*") if item.is_file()
     ]
     assert leftovers == []

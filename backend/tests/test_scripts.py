@@ -130,9 +130,7 @@ def test_face_calibration_cli_writes_the_report(
         )
     )
     out = tmp_path / "calibration.json"
-    code = face_calibration.main(
-        ["--manifest", str(manifest_path), "--json", str(out)]
-    )
+    code = face_calibration.main(["--manifest", str(manifest_path), "--json", str(out)])
     assert code == 0
     payload = json.loads(out.read_text())
     assert payload["proxy_only"] is True

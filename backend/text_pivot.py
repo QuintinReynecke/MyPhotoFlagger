@@ -187,7 +187,9 @@ def discover(
 
 def queue_results(results: list[dict[str, str]]) -> list[dict[str, Any]]:
     """Add discovered pages to the watchlist, skipping ones already there."""
-    existing = {(entry.get("url") or "").rstrip("/") for entry in database.list_watchlist()}
+    existing = {
+        (entry.get("url") or "").rstrip("/") for entry in database.list_watchlist()
+    }
     added: list[dict[str, Any]] = []
     for item in results:
         url = (item.get("url") or "").strip()

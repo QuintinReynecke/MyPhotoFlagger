@@ -137,7 +137,9 @@ def evaluate(fixtures: list[Path]) -> dict:
                     "photo": Path(item["path"]).name,
                     "edit": name,
                     "phash_distance": phash_distance,
-                    "pdq_distance": vision_engine.pdq_distance(base["pdq"], hashed["pdq"]),
+                    "pdq_distance": vision_engine.pdq_distance(
+                        base["pdq"], hashed["pdq"]
+                    ),
                 }
             )
 
@@ -149,7 +151,9 @@ def evaluate(fixtures: list[Path]) -> dict:
                     "a": Path(first["path"]).name,
                     "b": Path(second["path"]).name,
                     "phash_distance": min(
-                        vision_engine.hamming_distance(first["hash"]["phash"], candidate)
+                        vision_engine.hamming_distance(
+                            first["hash"]["phash"], candidate
+                        )
                         for candidate in second["hash"]["variants"]
                     ),
                     "pdq_distance": vision_engine.pdq_distance(
@@ -205,7 +209,9 @@ def evaluate(fixtures: list[Path]) -> dict:
                 len(rows) // 2
             ],
             "pdq_median_distance": sorted(
-                item["pdq_distance"] for item in rows if item["pdq_distance"] is not None
+                item["pdq_distance"]
+                for item in rows
+                if item["pdq_distance"] is not None
             )[len(rows) // 2],
         }
 

@@ -292,7 +292,9 @@ def build_context(
                 info["engine_warning"] = status["detail"]
             return manager, context, info
         except Exception as exc:  # pragma: no cover - host specific
-            logger.warning("Camoufox could not start (%s); falling back to Chromium", exc)
+            logger.warning(
+                "Camoufox could not start (%s); falling back to Chromium", exc
+            )
             info["engine"] = "chromium"
             info["engine_warning"] = f"Camoufox could not start: {exc}"
 

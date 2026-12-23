@@ -180,7 +180,9 @@ def test_group_photo_scores_every_face_not_only_the_five_largest():
     child = _vector(41)
     strangers = [_vector(100 + index) for index in range(9)]
     faces = [_face(vector) for vector in strangers] + [_face(child)]
-    match = vision_engine.match_analysis(_analysis(faces), [_entry(1, [child])], SETTINGS)
+    match = vision_engine.match_analysis(
+        _analysis(faces), [_entry(1, [child])], SETTINGS
+    )
     assert match is not None
     assert match["scores"]["comparisons_count"] == len(faces)
 

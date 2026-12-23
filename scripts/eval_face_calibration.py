@@ -55,7 +55,9 @@ def _auc(points: list[dict[str, float]]) -> float:
     best_at_fpr: dict[float, float] = {0.0: 0.0, 1.0: 1.0}
     for row in points:
         fpr = float(row["false_positive_rate"])
-        best_at_fpr[fpr] = max(best_at_fpr.get(fpr, 0.0), float(row["true_positive_rate"]))
+        best_at_fpr[fpr] = max(
+            best_at_fpr.get(fpr, 0.0), float(row["true_positive_rate"])
+        )
     ordered = sorted(best_at_fpr.items())
     area = 0.0
     for (left_x, left_y), (right_x, right_y) in itertools.pairwise(ordered):
@@ -177,13 +179,17 @@ def evaluate(manifest: dict) -> dict:
 
 def _print_table(report: dict) -> None:
     tag = " (PROXY SET — not your child)" if report["proxy_only"] else ""
-    print(f"pairs scored: {report['pairs_scored']}  skipped: {len(report['pairs_skipped'])}{tag}")
+    print(
+        f"pairs scored: {report['pairs_scored']}  skipped: {len(report['pairs_skipped'])}{tag}"
+    )
     print(f"same-person scores: {report['same_person_scores']}")
     print(f"different-person scores: {report['different_person_scores']}")
     print(f"AUC: {report['auc']}")
     print(f"shipped threshold: {report['shipped_threshold']}")
     print(f"  at that threshold: {report['at_shipped_threshold']}")
-    print(f"  best threshold with FPR <= 1%: {report['recommended_threshold_fpr_1pct']}")
+    print(
+        f"  best threshold with FPR <= 1%: {report['recommended_threshold_fpr_1pct']}"
+    )
     print("\nthreshold  TPR   FPR")
     for row in report["roc"]:
         print(
