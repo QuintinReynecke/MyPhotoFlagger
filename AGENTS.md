@@ -342,3 +342,21 @@ Flow: `POST /api/scan/all` → `DiscoveryManager` (thread) → discovery propose
   53–74 %, 1 visual lead).
 - `plural()` in `discovery.py` handles "query"→"queries" and "match"→"matches"; use it for any
   user-facing count instead of `f"{n} {noun}s"`.
+
+## Where to look (per-scan planning)
+
+- **The target list is not a constant.** `backend/planner.py` asks an optional model (Ollama, or any
+  OpenAI-compatible `/v1` endpoint) for public places and search words, then `_advisor_run()` in
+  `discovery.py` turns that into an `EngineRun("advisor", ...)`. Its pages are ordinary scan
+  candidates: the local matcher still decides every finding.
+- **Only words are sent.** The prompt carries the parent's words, never a photo or a filename. Say so
+  in any copy that touches this, because it is the promise the whole product rests on.
+- **Refuse private hosts.** `planner._is_public_url()` drops `localhost`, `127.x`, `10.x`, `192.168.x`,
+  `172.16-31.x`, `169.254.x` and `file://`, so a confused model cannot aim a scan at the user's own
+  network. Keep that check on any new source that names URLs.
+- **The advisor must never be required.** `advisor_enabled` defaults to false, an unreachable model
+  logs a warning and the scan continues, and the deterministic targets (saved sites, roster, keyword
+  search) are always part of the plan. `plan.status` is `off | ok | empty | error` and the scan
+  reports which.
+- **Labels come from the source.** `EngineRun.labels` lets a source name its own pages
+  ("Hilltop Primary gallery"); `entry_label()` prefers it over "Engine · host".

@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 
 import browser as browser_module
 import database
+import planner
 import platforms
 import sources as sources_module
 import text_pivot
@@ -117,6 +118,8 @@ class EngineRun:
     pages: list[str] = field(default_factory=list)
     images: list[str] = field(default_factory=list)
     note: str = ""
+    # Human labels for pages a source already named (the advisor's own wording).
+    labels: dict[str, str] = field(default_factory=dict)
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -442,6 +445,9 @@ def _spread_by_site(
 
 
 def entry_label(run: EngineRun, url: str) -> str:
+    named = run.labels.get(url)
+    if named:
+        return named[:120]
     if platforms.image_from_url(url):
         return f"{run.name} · direct image"
     return f"{run.name} · {_host(url)}"
@@ -771,16 +777,26 @@ class DiscoveryManager:
             with self._lock:
                 self._scanner = None
 
-    def _keyword_fan_out(self, settings: dict[str, Any], keywords: str) -> EngineRun:
+    def _keyword_fan_out(
+        self,
+        settings: dict[str, Any],
+        keywords: str,
+        extra_queries: list[str] | None = None,
+    ) -> EngineRun:
         """Ask a public search engine which pages mention the parent's words.
 
         Text only: the photo never leaves this computer. One query per public
-        platform keeps the number of requests (and the wait) honest.
+        platform keeps the number of requests (and the wait) honest. Queries the
+        advisor proposed are searched too, so its ideas are tested by the same
+        engine rather than trusted on their own.
         """
         run = EngineRun("keywords", "Keyword search across public sites")
         queries = text_pivot.platform_queries(
             keywords, limit=int(settings.get("scan_all_max_queries", 12))
         )
+        for query in extra_queries or []:
+            if query not in queries:
+                queries.append(query)
         if not queries:
             run.status = "skipped"
             run.note = "No keywords were typed, so no keyword search was made."
@@ -806,6 +822,30 @@ class DiscoveryManager:
             run.note = f"{plural(len(run.pages), 'public page')} mention those words."
         return run
 
+    def _advisor_run(
+        self, settings: dict[str, Any], keywords: str
+    ) -> tuple[EngineRun | None, list[str]]:
+        """Ask the model where to look, and turn its answer into scan targets."""
+        plan = planner.plan_for(keywords, settings)
+        if not plan.ran:
+            return None, []
+        self._set(current_label="Asking where to look", current_url="")
+        if plan.status == "ok":
+            self.add_log(
+                "info",
+                f"The advisor named {plural(len(plan.sites), 'place')} to check "
+                "(only your words were sent, never a photo).",
+            )
+        else:
+            self.add_log("warn", f"Advisor: {plan.note}")
+        run = EngineRun(
+            "advisor", "Advisor's list of places", plan.status, note=plan.note
+        )
+        run.pages = [site["url"] for site in plan.sites]
+        run.labels = {site["url"]: site["label"] for site in plan.sites}
+        self._record(run)
+        return run, list(plan.queries)
+
     def _discover(
         self,
         settings: dict[str, Any],
@@ -816,8 +856,16 @@ class DiscoveryManager:
     ) -> list[EngineRun]:
         request = request or DiscoveryRequest()
         runs: list[EngineRun] = []
+        advisor_run: EngineRun | None = None
+        advisor_queries: list[str] = []
+        if request.fan_out:
+            advisor_run, advisor_queries = self._advisor_run(settings, request.keywords)
+            if advisor_run is not None:
+                runs.append(advisor_run)
         if request.fan_out and request.keywords.strip():
-            run = self._keyword_fan_out(settings, request.keywords)
+            run = self._keyword_fan_out(
+                settings, request.keywords, extra_queries=advisor_queries
+            )
             runs.append(run)
             self._record(run)
         with sync_playwright() as playwright:

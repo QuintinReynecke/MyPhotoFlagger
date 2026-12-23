@@ -454,6 +454,27 @@ thing that decides what a search touches:
 WhatsApp chats are end-to-end encrypted, so no scanner can read them; public channel links still
 can, and the row says so. Meta is read through Threads and the Facebook adapter.
 
+### Ask where to look (optional advisor)
+
+The list above is a starting point, not a cage. Under *Sites & settings → Ask where to look* you can
+point KidGuard at a model you run yourself — Ollama at `http://127.0.0.1:11434`, or any
+OpenAI-compatible address ending in `/v1` — and every scan then begins by asking it a single
+question: *where could this child's photos plausibly be?* The answer is a fresh list of public pages
+and profiles (school gallery, club page, local news, community group) plus search words, and those
+become scan targets alongside the sites you saved.
+
+- **Only words are sent.** The prompt contains the words you typed and nothing else — no photo, no
+  filename, no face data. Point it at a local model and nothing leaves the machine at all.
+- **It is an idea generator, not an authority.** Every place it names is opened by the scanner and
+  the local matcher decides what is a match; a wrong suggestion costs one page view, never a false
+  finding. Addresses on `localhost`, `127.x`, `10.x`, `192.168.x` and the other private ranges are
+  refused outright, so a confused model cannot turn a scan into a request against your own network.
+- **Off by default, and not required.** With no advisor configured the scan still uses your saved
+  sites, the platform roster and the search for your words. If the model is unreachable, the scan
+  says so in the log and carries on with the rest.
+- The model's suggestions and its search words are logged per scan (`Advisor's list of places`,
+  `N place(s) suggested`), so you can see exactly what it proposed and whether it was any use.
+
 ### Face engine: two choices, both local
 
 | Engine | Vectors | Licence | When to pick it |
@@ -599,7 +620,11 @@ Stored in the local database and edited in the Scan tab (thresholds) or *Sites &
 | `scheduler_enabled` | `false` | Run the saved-site scan and the word search on a schedule. |
 | `scheduler_interval_minutes` | `360` | How often the scheduler runs (60–10080). |
 | `text_pivot_keywords` | empty | Words the scheduler may search for (school, club tag, public handle). |
-| `text_pivot_engines` | `duckduckgo` | Comma-separated: `duckduckgo`, `searxng` (a local instance). |
+| `text_pivot_engines` | `duckduckgo,bing` | Comma-separated chain: `duckduckgo`, `bing`, `searxng` (a local instance). An engine that refuses or answers a different question is skipped and reported. |
+| `max_pages_per_site` | `8` | How many pages one domain may contribute to a scan, so one site cannot fill the whole run. |
+| `advisor_enabled` | `false` | Ask a model you run yourself where to look. See *Ask where to look* above. |
+| `advisor_url` / `advisor_model` | empty | Ollama address (`http://127.0.0.1:11434`) or an OpenAI-compatible address ending in `/v1`, and the model name. |
+| `advisor_max_targets` | `12` | Most places the advisor may add to one scan. |
 | `searxng_url` | empty | Address of your local SearXNG, e.g. `http://127.0.0.1:8080`. |
 | `text_pivot_max_results` | `20` | Results kept per query. |
 

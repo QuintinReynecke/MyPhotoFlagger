@@ -269,6 +269,15 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # The words the parent is willing to search for: a school name, a club tag,
     # a public handle. Images are never uploaded; only these words leave.
     "text_pivot_keywords": "",
+    # Where to look, decided per scan: an optional advisor (a local Ollama model
+    # or any OpenAI-compatible endpoint the parent points at) names public places
+    # and search words from the parent's words. Off until a model is configured,
+    # and only ever given words — never a photo.
+    "advisor_enabled": False,
+    "advisor_url": "",
+    "advisor_model": "",
+    "advisor_max_targets": 12,
+    "advisor_timeout_seconds": 60,
     # Recurring scans. Off until the parent switches it on.
     "scheduler_enabled": False,
     "scheduler_interval_minutes": 360,
@@ -577,6 +586,15 @@ def _validated_settings(raw: dict[str, Any]) -> dict[str, Any]:
         else "user_initiated"
     )
     raw["notarize_bundles"] = bool(raw.get("notarize_bundles", False))
+    raw["advisor_enabled"] = bool(raw.get("advisor_enabled", False))
+    raw["advisor_url"] = str(raw.get("advisor_url") or "").strip()[:2048]
+    raw["advisor_model"] = str(raw.get("advisor_model") or "").strip()[:200]
+    raw["advisor_max_targets"] = int(
+        min(50, max(1, int(raw.get("advisor_max_targets", 12))))
+    )
+    raw["advisor_timeout_seconds"] = int(
+        min(300, max(5, int(raw.get("advisor_timeout_seconds", 60))))
+    )
     raw["use_visual_leads"] = bool(raw.get("use_visual_leads", False))
     raw["face_min_pixels"] = int(min(512, max(16, int(raw.get("face_min_pixels", 64)))))
     raw["max_faces_per_image"] = int(

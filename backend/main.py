@@ -384,6 +384,11 @@ class SettingsPatch(BaseModel):
     robots_policy: str | None = None
     notarize_bundles: bool | None = None
     face_engine: str | None = None
+    advisor_enabled: bool | None = None
+    advisor_url: str | None = Field(default=None, max_length=2048)
+    advisor_model: str | None = Field(default=None, max_length=200)
+    advisor_max_targets: int | None = None
+    advisor_timeout_seconds: int | None = None
 
 
 class UrlPayload(BaseModel):

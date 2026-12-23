@@ -103,6 +103,128 @@ function SiteRow({ site, busy, onToggle, onRemove }) {
   );
 }
 
+/* The list of places is not fixed: an optional model is asked, on every scan,
+   where this child's photos could be. It only ever receives words. */
+function AdvisorCard({ toast }) {
+  const [settings, setSettings] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [url, setUrl] = useState("");
+  const [model, setModel] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      const body = await api.get("/api/settings");
+      setSettings(body);
+      setUrl(body.advisor_url || "");
+      setModel(body.advisor_model || "");
+    } catch (error) {
+      toast.push(error.message, "error");
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const save = useCallback(
+    async (patch, message) => {
+      setBusy(true);
+      try {
+        const body = await api.put("/api/settings", patch);
+        setSettings(body);
+        toast.push(message, "success");
+      } catch (error) {
+        toast.push(error.message, "error");
+      } finally {
+        setBusy(false);
+      }
+    },
+    [toast],
+  );
+
+  if (!settings) return null;
+  const on = Boolean(settings.advisor_enabled);
+
+  return (
+    <Card className="space-y-3 p-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.1em] text-brand-ink">
+            <Icon name="radar" className="size-3.5" /> Ask where to look
+          </p>
+          <p className="mt-1 max-w-prose text-[13px] leading-relaxed text-ink-soft">
+            Instead of a fixed list, a model you run yourself can name the public
+            places worth checking for your child&apos;s photos — a school
+            gallery, a club page, a local news site — and the scan visits each
+            one. Only the words you type are sent. Never a photo.
+          </p>
+        </div>
+        <Switch
+          checked={on}
+          disabled={busy}
+          onChange={(next) =>
+            save(
+              { advisor_enabled: next },
+              next
+                ? "The advisor will be asked on your next scan."
+                : "The advisor is off; scans use your words and saved sites.",
+            )
+          }
+          label={<span className="sr-only">Ask a model where to look</span>}
+        />
+      </div>
+
+      {on ? (
+        <div className="flex flex-wrap items-end gap-3">
+          <Field
+            label="Model address"
+            htmlFor="advisor-url"
+            className="min-w-[240px] flex-[2]"
+            hint="Ollama runs at http://127.0.0.1:11434 by default. Any OpenAI-compatible address ending in /v1 also works."
+          >
+            <input
+              id="advisor-url"
+              className={inputClass}
+              value={url}
+              maxLength={2048}
+              placeholder="http://127.0.0.1:11434"
+              onChange={(event) => setUrl(event.target.value)}
+            />
+          </Field>
+          <Field label="Model name" htmlFor="advisor-model" className="min-w-[160px] flex-1">
+            <input
+              id="advisor-model"
+              className={inputClass}
+              value={model}
+              maxLength={200}
+              placeholder="llama3.1"
+              onChange={(event) => setModel(event.target.value)}
+            />
+          </Field>
+          <Button
+            type="button"
+            icon="check"
+            disabled={busy}
+            onClick={() =>
+              save(
+                { advisor_url: url.trim(), advisor_model: model.trim() },
+                "Saved. The next scan will ask this model where to look.",
+              )
+            }
+          >
+            Save
+          </Button>
+        </div>
+      ) : (
+        <p className="text-[12px] leading-snug text-ink-faint">
+          Off by default: without a model the scan still uses your saved sites
+          and the words you typed.
+        </p>
+      )}
+    </Card>
+  );
+}
+
 function coverageText(site) {
   const photos = `${site.last_images} photo${site.last_images === 1 ? "" : "s"}`;
   if (!site.last_walked) return photos;
@@ -405,6 +527,8 @@ export default function SitesManager() {
           </Button>
         </form>
       </Card>
+
+      <AdvisorCard toast={toast} />
 
       <Card className="space-y-2 p-4">
         <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.1em] text-brand-ink">
