@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, relativeTime } from "./api";
 import BrowserBanner from "./components/BrowserBanner";
 import DiscoverPanel from "./components/DiscoverPanel";
+import LocalCapture from "./components/LocalCapture";
 import MatchReviewTable from "./components/MatchReviewTable";
 import QuickScan from "./components/QuickScan";
 import ScanRunner from "./components/ScanRunner";
@@ -34,6 +35,7 @@ const EXTRAS = [
   { id: "vault", label: "Saved photos", icon: "image" },
   { id: "scan", label: "Watchlist scan", icon: "radar" },
   { id: "find", label: "Find online", icon: "search" },
+  { id: "capture", label: "My browser & auto-watch", icon: "lock" },
   { id: "matches", label: "All findings", icon: "flag" },
 ];
 
@@ -156,6 +158,11 @@ function MoreOptions({
         />
       ) : active === "find" ? (
         <DiscoverPanel onNavigate={navigate} onMatchFound={refreshStats} />
+      ) : active === "capture" ? (
+        <LocalCapture
+          onFound={refreshStats}
+          onQueued={() => navigate("watchlist")}
+        />
       ) : (
         <MatchReviewTable onChanged={refreshStats} />
       )}

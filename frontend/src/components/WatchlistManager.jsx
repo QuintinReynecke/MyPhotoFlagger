@@ -16,11 +16,16 @@ import {
 } from "./ui";
 
 const STATUS = {
-  ok: { tone: "good", label: "Last scan OK" },
-  partial: { tone: "amber", label: "Partial scan – login notice" },
-  login_wall: { tone: "amber", label: "Login wall – partial scan" },
+  complete: { tone: "good", label: "Last scan read the page" },
+  partial: { tone: "amber", label: "Partial scan – not everything was read" },
+  blocked_auth: { tone: "amber", label: "Login wall – nothing public was read" },
+  blocked_robots: { tone: "amber", label: "robots.txt asked us to stop" },
+  browser_assisted: { tone: "brand", label: "Read in your own browser" },
   empty: { tone: "neutral", label: "Opened, no images" },
   error: { tone: "alert", label: "Could not open page" },
+  // Rows written by older versions keep their meaning.
+  ok: { tone: "good", label: "Last scan OK" },
+  login_wall: { tone: "amber", label: "Login wall – partial scan" },
 };
 
 const PLATFORM_LABEL = {
@@ -234,7 +239,7 @@ export default function WatchlistManager({ onScanQueued }) {
                       {entry.last_scanned_at
                         ? `Last scanned ${relativeTime(entry.last_scanned_at)} · ${formatDateTime(entry.last_scanned_at)}`
                         : "Never scanned"}
-                      {entry.last_scan_message && entry.last_scan_status !== "ok"
+                      {entry.last_scan_message && !["complete", "ok"].includes(entry.last_scan_status)
                         ? ` · ${entry.last_scan_message}`
                         : ""}
                     </p>

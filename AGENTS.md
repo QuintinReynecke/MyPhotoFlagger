@@ -36,7 +36,8 @@ React/Vite/Tailwind dashboard. Nothing may leave the machine: no cloud APIs, no 
   notarization of the finished zip (`notarize_bundles`), which sends only a digest.
 - `backend/robots.py` — robots.txt via `protego`, cached 6 h per origin. Setting `robots_policy`:
   `user_initiated` (default) fetches the page once and records the objection in
-  `matches.capture_policy`; `respect` skips the entry (`last_scan_status = "blocked_by_robots"`);
+  `matches.capture_policy`; `respect` skips the entry (`last_scan_status = "blocked_robots"`; older rows say
+  `blocked_by_robots` and `scanner.STATUS_ALIASES` maps them);
   `ignore` skips the check. Facebook/Instagram disallow every profile path, so `respect` means no
   social scanning — that is why the default is not `respect`.
 - `backend/extract.py` — "who posted it" from the page's own metadata (`trafilatura`), with junk
@@ -65,6 +66,20 @@ React/Vite/Tailwind dashboard. Nothing may leave the machine: no cloud APIs, no 
   Uploads are ephemeral vault rows (`vault_photos.ephemeral = 1`) in `data/session/`.
 - `backend/paths.py` — every filesystem path (honours `KIDGUARD_DATA_DIR`, `KIDGUARD_DB_PATH`).
 - `frontend/src` — `App.jsx` shell + hash routing, `api.js` client, `components/*` per step.
+  `components/LocalCapture.jsx` is the browser-capture / saved-page / text-pivot / scheduler tab.
+- `backend/ingest.py` — captures from the parent's own browser (`POST /api/ingest/browser-capture`,
+  bearer token from `data/ingest_token`, localhost only) and saved pages (`.html`, `.mhtml`, `.zip`,
+  no network). Records `capture_tier` (`browser_capture`, `archive_import`, `public`) and a
+  `coverage_json` blob so a finding never overstates how it was obtained.
+- `backend/text_pivot.py` — keyword discovery (DuckDuckGo HTML endpoint or a local SearXNG). Only
+  words leave the machine; it never uploads a photo. Results are queued as watchlist rows with
+  `discovered_via = "text pivot: <query>"`.
+- `backend/scheduler.py` — daemon thread + `run_once()` over two SQLite-tracked jobs
+  (`watchlist`, `text_pivot`); skips while a scan is running, records last status/message per job.
+- `extension/` — MV3 capture extension (`content.js` reads, `background.js` fetches + posts,
+  `popup.*` for token/results) plus `bookmarklet.js` for no-install capture.
+- `scripts/eval_copy_recall.py`, `scripts/eval_face_calibration.py` — offline measurement of the
+  copy pipeline and the face threshold. Never ship thresholds changed without running them.
 
 ## Commands
 
@@ -150,7 +165,9 @@ Flow: `POST /api/discover` → `DiscoveryManager` (thread) → engines propose p
 
 ## Conventions and gotchas
 
-- **Never add network calls beyond the scanned page.** The only other outbound requests are the
+- **Never add network calls beyond the scanned page.** Captures from the parent's own browser are
+  inbound (`127.0.0.1` only, bearer token); text pivot sends keywords to a search engine only after
+  the parent presses the button; the scheduler reuses those same two paths. The only other outbound requests are the
   opt-in accuracy packs (`models.install`: one HTTPS GET with a pinned SHA-256, stored in
   `data/models/`), InsightFace fetching `~/.insightface/models` on first use, and the reverse-image
   engines behind `allow_photo_upload_for_search` (off by default). All three need an explicit
@@ -175,6 +192,21 @@ Flow: `POST /api/discover` → `DiscoveryManager` (thread) → engines propose p
 - **`_process_image` returns `ImageOutcome`, never a bare tuple.** It grew a page-copy field, and
   both hand-unpacked call sites broke silently: the feed walk stopped after its first finding and
   the paste-a-link scan raised `TypeError` behind a 502. Named fields make the next field free.
+- **Score, margin and tier are three different things.** `match_analysis` compares every scored
+  face against the vault vectors of the *same* model, keeps best/second-best, and computes the
+  runner-up margin. `review_tier` is `high_review` (clears `face_similarity_threshold` *and*
+  `high_review_threshold` with `margin_floor`), `borderline`, or `visual_lead` (composition only).
+  Never present a raw percentage as a probability: cosine similarity is not one.
+- **A face that fails a gate is counted, not dropped.** `face_min_pixels`, `face_min_sharpness`,
+  `face_max_yaw`, `face_max_pitch` and the model's detection score gate every face before scoring;
+  failures land in `gated_faces` (JSON, with reason codes) and in the coverage counters. Silent
+  dropping is how a "no match" starts lying.
+- **Never compare vectors across engines.** `Face.model_id` + `Face.dim` gate comparisons; a mixed
+  vault must produce no facial match rather than a confident wrong one.
+- **The copy pipeline is measured, not assumed.** `scripts/eval_copy_recall.py` on the two fixtures
+  gives pHash@10 recall 0.67 and PDQ@10% recall 0.33 over twelve synthetic edits — which is why
+  orientation variants, PDQ and face matching all run together. Re-run before changing a threshold
+  and quote the number in the commit.
 - **A stub page must not record `ok`.** `STUB_PLATFORMS` + `STUB_IMAGE_LIMIT` catch a platform that
   serves a handful of pictures to logged-out visitors; that path now writes `partial` (and a note),
   because a green tick on a profile nobody read is the one thing a monitoring tool must not show.
@@ -185,6 +217,10 @@ Flow: `POST /api/discover` → `DiscoveryManager` (thread) → engines propose p
   reports `metrics.unseen_photo` (the bundled 1863/1860 pair) even when the vault is full, because a
   vault copy alone cannot answer "will it find my child in a new photo?". Keep that metric when
   editing the face step.
+- **Scan state vocabulary is `complete` / `partial` / `blocked_auth` / `blocked_robots` /
+  `browser_assisted` / `empty` / `error`.** The scan *job* still finishes (`state: "finished"`);
+  per-source status is what carries the nuance. `coverage_json` holds the counters, and a page that
+  offered pictures but scored none must never be `complete`.
 - **The Chromium build is pinned to `.playwright-browsers/` in the project root** (`paths.py`
   sets `PLAYWRIGHT_BROWSERS_PATH` at import, `start.sh`/`start.bat` export it). It used to live in
   `~/.cache/ms-playwright`, where any cache cleanup silently deleted it and every scan died. Keep

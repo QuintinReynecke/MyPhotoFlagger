@@ -522,6 +522,14 @@ const DISCOVERY_LABEL = {
   expand: "site expansion",
 };
 
+/* A score alone is not a decision: the tier says how much to trust it, and the
+   runner-up margin says whether the winner actually won. */
+const TIER_META = {
+  high_review: { tone: "alert", label: "Strong lead", note: "clear winner — review first" },
+  borderline: { tone: "amber", label: "Borderline", note: "compare the two photos" },
+  visual_lead: { tone: "brand", label: "Visual lead", note: "composition only, experimental" },
+};
+
 const CAPTURE_LABEL = {
   public: "public page",
   plugin: "public plugin",
@@ -582,24 +590,60 @@ function MatchCard({ match, busy, highlighted, selected, onToggle, onReview, onS
             {match.watchlist_label ? ` · via “${match.watchlist_label}”` : ""}
           </p>
         </div>
-        <div className="w-40 shrink-0">
-          <div className="flex items-baseline justify-between">
-            <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-faint">Confidence</span>
-            <span className={`font-mono text-sm font-semibold ${match.confidence >= 80 ? "text-good" : "text-amber"}`}>
-              {Number(match.confidence).toFixed(1)}%
-            </span>
-          </div>
-          <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-paper-deep">
-            <div
-              className={`h-full rounded-full ${match.confidence >= 80 ? "bg-good" : "bg-amber"}`}
-              style={{ width: `${Math.min(100, Number(match.confidence))}%` }}
-            />
-          </div>
-          <p className="mt-1 text-right text-[10px] text-ink-faint">
-            pHash Δ{match.phash_distance}
-            {match.face_similarity != null ? ` · face ${(match.face_similarity * 100).toFixed(1)}%` : ""}
-            {match.visual_similarity != null ? ` · visual ${(match.visual_similarity * 100).toFixed(1)}%` : ""}
-          </p>
+        <div className="w-44 shrink-0">
+          {(() => {
+            const tier = TIER_META[match.review_tier];
+            const score = match.best_score != null ? Number(match.best_score) : null;
+            const margin = match.margin != null ? Number(match.margin) : null;
+            const gated = match.faces_detected != null && match.faces_scored != null
+              ? Number(match.faces_detected) - Number(match.faces_scored)
+              : 0;
+            return (
+              <>
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
+                    How sure
+                  </span>
+                  <span
+                    className={`font-mono text-sm font-semibold ${
+                      tier?.tone === "alert" ? "text-alert" : tier?.tone === "amber" ? "text-amber" : "text-ink"
+                    }`}
+                  >
+                    {tier ? tier.label : Number(match.confidence).toFixed(1) + "%"}
+                  </span>
+                </div>
+                {score != null ? (
+                  <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-paper-deep">
+                    <div
+                      className={`h-full rounded-full ${
+                        tier?.tone === "alert" ? "bg-alert" : tier?.tone === "amber" ? "bg-amber" : "bg-brand"
+                      }`}
+                      style={{ width: `${Math.min(100, Math.max(0, score * 100))}%` }}
+                    />
+                  </div>
+                ) : null}
+                <p className="mt-1 text-right text-[10px] text-ink-faint">
+                  {score != null ? `score ${(score * 100).toFixed(1)}%` : `score ${Number(match.confidence).toFixed(1)}%`}
+                  {margin != null ? ` · runner-up ${(Math.max(0, score - margin) * 100).toFixed(1)}%` : ""}
+                </p>
+                <p className="text-right text-[10px] text-ink-faint">
+                  pHash Δ{match.phash_distance}
+                  {match.face_similarity != null ? ` · face ${(match.face_similarity * 100).toFixed(1)}%` : ""}
+                  {match.visual_similarity != null ? ` · visual ${(match.visual_similarity * 100).toFixed(1)}%` : ""}
+                </p>
+                {margin != null && margin < 0.05 ? (
+                  <p className="mt-1 text-right text-[10px] font-semibold text-amber">
+                    two vault photos score almost the same
+                  </p>
+                ) : null}
+                {gated > 0 ? (
+                  <p className="text-right text-[10px] text-ink-faint">
+                    {gated} face{gated === 1 ? "" : "s"} too small or unclear to judge
+                  </p>
+                ) : null}
+              </>
+            );
+          })()}
         </div>
       </div>
 

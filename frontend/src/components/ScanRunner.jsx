@@ -317,6 +317,25 @@ export default function ScanRunner({
                 tone={status?.login_walls ? "amber" : undefined}
               />
             </div>
+            {status?.coverage ? (
+              <p className="mt-2 text-[11px] text-ink-faint">
+                {status.coverage.candidates_found != null
+                  ? `${status.coverage.candidates_found} picture link(s) found · `
+                  : ""}
+                {status.coverage.media_scored != null
+                  ? `${status.coverage.media_scored} scored`
+                  : ""}
+                {status.coverage.media_gated_out
+                  ? ` · ${status.coverage.media_gated_out} too small to judge`
+                  : ""}
+                {status.coverage.expired_urls
+                  ? ` · ${status.coverage.expired_urls} link(s) already expired`
+                  : ""}
+                {status.coverage.faces_gated_out
+                  ? ` · ${status.coverage.faces_gated_out} face(s) unjudgeable`
+                  : ""}
+              </p>
+            ) : null}
             {status?.started_at ? (
               <p className="mt-2 text-[11px] text-ink-faint">
                 Started {relativeTime(status.started_at)} ·{" "}

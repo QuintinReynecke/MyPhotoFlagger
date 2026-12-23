@@ -912,7 +912,19 @@ class DiscoveryManager:
                 message=message or "Search finished.",
                 log=self.snapshot()["log"],
             )
-            state = {"completed": "finished", "stopped": "stopped"}.get(status, status)
+            # Job state stays "finished" even when a source was blocked; the
+            # per-source vocabulary lives in the scan rows and coverage counters.
+            state = {
+                "completed": "finished",
+                "complete": "finished",
+                "partial": "finished",
+                "blocked_auth": "finished",
+                "blocked_robots": "finished",
+                "browser_assisted": "finished",
+                "empty": "finished",
+                "stopped": "stopped",
+                "error": "error",
+            }.get(status, status)
             self._set(
                 state=state,
                 stage="finished",

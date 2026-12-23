@@ -6,9 +6,13 @@ import { Icon } from "./ui";
    there. */
 const LOOK = {
   queued: { icon: "clock", tone: "text-ink-faint", label: "waiting" },
+  complete: { icon: "check", tone: "text-good", label: "checked" },
   ok: { icon: "check", tone: "text-good", label: "checked" },
   partial: { icon: "check", tone: "text-amber", label: "partly readable" },
+  browser_assisted: { icon: "check", tone: "text-brand", label: "read in your browser" },
   empty: { icon: "check", tone: "text-ink-faint", label: "no photos on it" },
+  blocked_auth: { icon: "lock", tone: "text-amber", label: "login wall" },
+  blocked_robots: { icon: "shield", tone: "text-amber", label: "robots.txt said stop" },
   login_wall: { icon: "lock", tone: "text-amber", label: "login wall" },
   error: { icon: "alert", tone: "text-alert", label: "could not be opened" },
   stopped: { icon: "stop", tone: "text-ink-faint", label: "stopped" },
@@ -86,7 +90,7 @@ function Row({ source }) {
         >
           {hostOf(source.url)}
         </a>
-        {["login_wall", "partial", "error"].includes(source.status) ? (
+        {["blocked_auth", "login_wall", "partial", "error"].includes(source.status) ? (
           <p className="mt-0.5 text-[11px] text-amber">{look.label}</p>
         ) : null}
       </div>
@@ -145,7 +149,7 @@ export default function SourceChecklist({
     0,
   );
   const unopened = sources.filter(
-    (source) => source.status === "login_wall" || source.status === "error",
+    (source) => ["blocked_auth", "login_wall", "error"].includes(source.status),
   ).length;
 
   if (!sources.length && !platforms.length) return null;

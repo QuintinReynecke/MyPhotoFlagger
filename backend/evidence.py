@@ -47,6 +47,120 @@ def reference_path(match: dict[str, Any]) -> Path | None:
     return paths.from_rel(photo.get("rel_path"))
 
 
+TIER_TEXT = {
+    "high_review": "strong lead — review this first",
+    "borderline": "borderline — compare the two pictures before deciding",
+    "visual_lead": "visual lead (experimental) — composition only, not identity",
+}
+
+
+def build_scoring_metadata(match: dict[str, Any]) -> dict[str, Any]:
+    """Everything a reviewer needs to judge the score, not just read it."""
+    settings = database.get_settings()
+    gated: list[dict[str, Any]] = []
+    raw_gated = match.get("gated_faces") or ""
+    if raw_gated:
+        try:
+            gated = json.loads(raw_gated)
+        except (TypeError, ValueError):
+            gated = []
+    return {
+        "case_id": case_id(match),
+        "generated_at": database.utcnow(),
+        "review_tier": match.get("review_tier") or "",
+        "review_tier_meaning": TIER_TEXT.get(match.get("review_tier") or "", "review"),
+        "match_type": match.get("match_type"),
+        "score_metric": match.get("score_metric") or "",
+        "scoring_model": match.get("scoring_model") or "",
+        "scores": {
+            "best": match.get("best_score"),
+            "second_best": match.get("second_best_score"),
+            "margin": match.get("margin"),
+            "centroid": None,
+            "top_k_mean": None,
+            "vault_size": match.get("vault_size"),
+            "comparisons_count": match.get("comparisons_count"),
+        },
+        "faces": {
+            "detected": match.get("faces_detected"),
+            "scored": match.get("faces_scored"),
+            "gated_out": len(gated),
+            "gated": gated,
+        },
+        "thresholds_in_force": {
+            "face_similarity_threshold": settings.get("face_similarity_threshold"),
+            "high_review_threshold": settings.get("high_review_threshold"),
+            "margin_floor": settings.get("margin_floor"),
+            "phash_hamming_threshold": settings.get("phash_hamming_threshold"),
+            "visual_similarity_threshold": settings.get("visual_similarity_threshold"),
+        },
+        "quality_gates_in_force": {
+            "face_min_pixels": settings.get("face_min_pixels"),
+            "face_min_sharpness": settings.get("face_min_sharpness"),
+            "face_max_yaw": settings.get("face_max_yaw"),
+            "face_max_pitch": settings.get("face_max_pitch"),
+            "face_min_det_score": settings.get("face_min_det_score"),
+            "max_faces_per_image": settings.get("max_faces_per_image"),
+        },
+        "interpretation": (
+            "Scores are cosine similarities between local face embeddings, or hash "
+            "distances, not probabilities. A strong lead clears the high-review "
+            "threshold with a clear runner-up margin; a borderline finding does not. "
+            "A visual lead compares composition only and is experimental."
+        ),
+        "calibration_note": (
+            "Thresholds shipped with this build come from a small set of verified "
+            "pairs. Run scripts/eval_face_calibration.py on your own labelled set "
+            "before treating any threshold as calibrated for your child."
+        ),
+    }
+
+
+def build_coverage_report(match: dict[str, Any]) -> dict[str, Any]:
+    """How much of the page was actually read, and by which capture mode."""
+    coverage: dict[str, Any] = {}
+    raw = match.get("coverage_json") or ""
+    if raw:
+        try:
+            coverage = json.loads(raw)
+        except (TypeError, ValueError):
+            coverage = {}
+    tier = match.get("capture_tier") or "public"
+    capture_mode = coverage.get("capture_mode") or (
+        "user_browser_assisted" if tier == "browser_capture" else "automated"
+    )
+    return {
+        "case_id": case_id(match),
+        "generated_at": database.utcnow(),
+        "capture_mode": capture_mode,
+        "capture_method": _captured_via(match)["method"],
+        "capture_tier": tier,
+        "capture_policy": match.get("capture_policy") or "not recorded",
+        "counters": {
+            key: coverage.get(key)
+            for key in (
+                "candidates_found",
+                "media_fetched",
+                "media_decoded",
+                "media_gated_out",
+                "media_scored",
+                "faces_detected",
+                "faces_scored",
+                "faces_gated_out",
+                "expired_urls",
+                "pages_scanned",
+                "login_walls",
+            )
+            if key in coverage
+        },
+        "warnings": coverage.get("warnings") or [],
+        "honesty": (
+            "A finding proves the matched picture was public at the recorded time. "
+            "It does not prove the rest of the page was read: check the counters."
+        ),
+    }
+
+
 def build_metadata(match: dict[str, Any]) -> dict[str, Any]:
     photo = database.get_vault_photo(match.get("vault_photo_id")) or {}
     reference = reference_path(match)
@@ -82,6 +196,10 @@ def build_metadata(match: dict[str, Any]) -> dict[str, Any]:
         },
         "match_analysis": {
             "type": match.get("match_type"),
+            "review_tier": match.get("review_tier") or "",
+            "score": match.get("best_score"),
+            "runner_up_score": match.get("second_best_score"),
+            "margin": match.get("margin"),
             "confidence_percent": match.get("confidence"),
             "perceptual_hash_distance_out_of_64": match.get("phash_distance"),
             "pdq_hash_distance_out_of_256": match.get("pdq_distance"),
@@ -96,6 +214,8 @@ def build_metadata(match: dict[str, Any]) -> dict[str, Any]:
             "reviewed_at": match.get("reviewed_at"),
         },
         "files": {
+            "scoring_metadata": "scoring_metadata.json",
+            "coverage_report": "coverage_report.json",
             "screenshot": "screenshot.png" if screenshot else None,
             "matched_image": "matched_image.jpg" if matched else None,
             "reference_photo": "reference_photo.jpg" if reference else None,
@@ -165,7 +285,12 @@ def build_report(match: dict[str, Any]) -> str:
             "",
             "WHY IT MATCHED",
             f"  Match type ........ {analysis['type']}",
-            f"  Confidence ........ {analysis['confidence_percent']}%",
+            f"  Review tier ....... {analysis['review_tier'] or 'not recorded'}"
+            f" ({TIER_TEXT.get(analysis['review_tier'], 'review')})",
+            f"  Score ............. {_score(analysis.get('score'))}"
+            f" ({analysis.get('score_metric') or 'not recorded'})",
+            f"  Runner-up ......... {_score(analysis.get('runner_up_score'))}"
+            f" — margin {_score(analysis.get('margin'))}",
             f"  pHash distance .... {analysis['perceptual_hash_distance_out_of_64']} / 64 bits",
             f"  PDQ distance ...... {analysis['pdq_hash_distance_out_of_256']} / 256 bits",
             f"  PDQ quality ....... {_score(analysis.get('pdq_quality'))}",
@@ -178,6 +303,9 @@ def build_report(match: dict[str, Any]) -> str:
             f"  File name ......... {reference['filename']}",
             f"  SHA-256 ........... {reference['sha256']}",
             "",
+            "COVERAGE (how much of the page was read)",
+            "  See coverage_report.json for capture mode and exact counters.",
+            "",
             "FILES IN THIS BUNDLE",
             f"  screenshot.png ....... full-page screenshot proof (SHA-256 {metadata['files']['screenshot_sha256']})",
             f"  matched_image.jpg .... local copy of the found image (SHA-256 {metadata['files']['matched_image_sha256']})",
@@ -185,6 +313,8 @@ def build_report(match: dict[str, Any]) -> str:
             "  page_snapshot.html ... offline copy of the page, images inlined"
             f" (SHA-256 {metadata['files']['page_snapshot_sha256'] or 'not captured'})",
             "  metadata.json ........ machine-readable version of this report",
+            "  scoring_metadata.json  thresholds, gates, model and runner-up margin",
+            "  coverage_report.json . capture mode, counters and warnings",
             "",
             metadata["privacy_notice"],
             "",
@@ -221,6 +351,7 @@ def lock_verified_evidence(match: dict[str, Any]) -> dict[str, Any]:
         json.dumps(build_metadata(fresh), indent=2), encoding="utf-8"
     )
     (target_dir / "report.txt").write_text(build_report(fresh), encoding="utf-8")
+    write_scoring_files(target_dir, fresh)
 
     return (
         database.update_match(
@@ -243,8 +374,19 @@ BAG_PAYLOAD = (
     "reference_photo.jpg",
     "page_snapshot.html",
     "metadata.json",
+    "scoring_metadata.json",
+    "coverage_report.json",
     "report.txt",
 )
+
+
+def write_scoring_files(target_dir: Path, match: dict[str, Any]) -> None:
+    (target_dir / "scoring_metadata.json").write_text(
+        json.dumps(build_scoring_metadata(match), indent=2), encoding="utf-8"
+    )
+    (target_dir / "coverage_report.json").write_text(
+        json.dumps(build_coverage_report(match), indent=2), encoding="utf-8"
+    )
 
 
 def _write_bag(target_dir: Path, match: dict[str, Any]) -> Path:
@@ -317,6 +459,7 @@ def build_bundle(match: dict[str, Any]) -> Path:
         json.dumps(build_metadata(fresh), indent=2), encoding="utf-8"
     )
     (target_dir / "report.txt").write_text(build_report(fresh), encoding="utf-8")
+    write_scoring_files(target_dir, fresh)
 
     bag_root = _write_bag(target_dir, fresh)
 

@@ -322,6 +322,40 @@ activity log keeps only the real error markers (`invalid`, `suspicious`, `not fo
 
 ---
 
+## 5b. Reading pages a headless browser cannot reach
+
+Facebook and Instagram serve a login stub to any automated visitor. Rather than
+signing the scanner into your account — which risks your account and is against
+their terms — KidGuard offers three honest alternatives, all of which keep the
+photos on your machine.
+
+| Route | What it does | What it cannot do |
+| --- | --- | --- |
+| **Your own browser** (extension) | Reads the page you are already looking at in your signed-in session and posts the pictures to `127.0.0.1` | Nothing is fetched in the background; you choose the page |
+| **Saved page** (`.html`, `.mhtml`, `.zip`) | Scores a page you saved with Ctrl+S, without any network request at all | Only what your browser saved |
+| **Words, not photos** (text pivot) | Searches your own keywords (school, club tag, public handle) and queues the results as sites to check | It never uploads a photo to a search engine |
+
+Each capture is recorded with the route it came through (`capture_tier`:
+`browser_capture`, `archive_import`, or `public` for automated scans), so a
+finding never claims more than it did. The coverage report inside every evidence
+bundle repeats it.
+
+**Setting up the extension (once).** Open *More options → My browser & auto-watch*.
+Copy the local token, then load the folder `extension/` in your browser
+(`chrome://extensions` → *Developer mode* → *Load unpacked*; Firefox uses
+`about:debugging` → *Load Temporary Add-on*). Paste the token into the popup.
+The extension can only talk to `127.0.0.1`, and the server refuses captures from
+any other machine.
+
+The **bookmarklet** in the same folder does the same job without an install: drag
+it to your bookmarks bar, open a page, click it. It can only read pictures the
+page's own origin lets it read, so the extension is the reliable option.
+
+**Checking on a schedule.** *My browser & auto-watch* also has an automatic mode:
+KidGuard re-runs the saved-site scan and the word search every few hours. It
+never runs while you are already scanning, and the last run and its outcome are
+shown for each job.
+
 ## 6. How matching works
 
 ```
@@ -355,14 +389,19 @@ scanned image ─┬─ pHash, best of its own rotations (≤ threshold → exac
    Measured on this engine's bundled public-domain pair (two *different* photographs of the same
    person, 1860 and 1863): same person scores **0.52**, different people score **0.08** and
    **0.02**. That is the whole reason the default sits at `0.45` — at `0.55` the same person in a
-   second photograph was being missed. Raise it if lookalikes clutter the list; the confidence % on
-   each finding tells you how close the call was.
+   second photograph was being missed. Raise it if lookalikes clutter the list.
+
+   Those numbers come from **two public-domain portraits of an adult**, not from your child. They
+   are a sanity check, not a calibration. `scripts/eval_face_calibration.py` measures the engine on
+   a set you label yourself and prints the ROC, the false-positive rate at each threshold and the
+   threshold that keeps false positives under 1%. Anything built from a proxy set stays tagged
+   `proxy_only` in its output.
 
    A live check against one public Wikipedia article, from a single 1863 reference photo, found
    **seven** findings: the reference photo itself at three thumbnail sizes (one finding, 100%) plus
    six *different* photographs of the same person between **53% and 74%**. It also flagged a
    photograph of a **statue** of that person at 48.5% — a sculpted face is still a face. Expect a
-   few of those; that is what the confidence % and the side-by-side comparison are for, and
+   few of those; that is what the review tier and the side-by-side comparison are for, and
    **False positive** keeps them out of later scans.
 4. **Hash-coincidence guard** — if the pHash says "identical" but both photos contain faces that
    clearly *do not* match (e.g. a stock template with a different child), the finding is rejected
@@ -384,6 +423,44 @@ scanned image ─┬─ pHash, best of its own rotations (≤ threshold → exac
    evidence copies, so the list only shows what the current search found. Verified leaks (their
    evidence is locked) and false positives (your ignore list) survive, and the report tells you how
    many rows it cleared.
+
+### How much to trust a finding
+
+A similarity score is not a probability, and a bare percentage invites
+over-trust. Every finding therefore carries a **review tier** and the numbers
+behind it:
+
+| Tier | Meaning | What to do |
+| --- | --- | --- |
+| **Strong lead** | clears the face threshold *and* the high-review threshold, with a clear runner-up margin | review first |
+| **Borderline** | clears the threshold but not the stricter one, or wins by a thin margin | compare the two photos before deciding |
+| **Visual lead** | composition only (optional DINOv2 pack); no identity claim at all | experimental, needs your eye |
+
+Beside the tier the dashboard shows the winning score, the **runner-up score**
+and the margin. A 53% win over a 51% runner-up is a coin toss between two vault
+photos; the same 53% with a 20-point margin is a clear answer. When the margin is
+under 5 points the card says so in words.
+
+**Faces that cannot be judged are not guessed at.** Before a face is scored it
+must pass four gates — minimum size (default 64 px), sharpness, yaw and pitch —
+and the model's own detection score. A face that fails is counted and its reason
+codes are stored with the finding (`gated_faces`), so "we saw a face but could
+not judge it" is visible rather than silently dropped. The gates are settings,
+listed in §8.
+
+**Model provenance is recorded.** Every embedding stores which engine and which
+model version produced it (`insightface:buffalo_s`, `opencv:sface`, …) and its
+dimension. Vectors from different engines are never compared — the scan would
+otherwise produce confident nonsense.
+
+**Measured copy detection.** `scripts/eval_copy_recall.py` applies twelve
+deterministic edits (crops, resizes, blur, JPEG q40, borders, flips, rotations,
+watermark) to local photos and reports pHash and PDQ recall and false-positive
+rate at each threshold. On the two bundled fixtures, the shipped pHash threshold
+of 10 finds **67%** of those edits and PDQ at 10% finds **33%** — the harshest
+edits (90° rotation, heavy crops) are the misses. That is why the pipeline uses
+both hashes, orientation variants and facial matching together, and why the
+number on the card is a tier rather than a promise.
 
 Every image that does **not** match is deleted immediately from the temporary scan cache; only
 findings keep a copy, plus one screenshot per matched page.
@@ -473,6 +550,8 @@ data/
     │   ├── reference_photo.jpg
     │   ├── page_snapshot.html
     │   ├── metadata.json
+    │   ├── scoring_metadata.json
+    │   ├── coverage_report.json
     │   └── report.txt
     └── bundles/                    # generated .zip downloads (+ .zip.ots proofs)
 ```
@@ -493,6 +572,11 @@ KIDGUARD-MATCH-000007/
     │                          # if the page is later deleted or made private
     ├── metadata.json          # case id, URLs, timestamps, match analysis (pHash + PDQ +
     │                          # face + visual scores), robots.txt policy, file hashes, history
+    ├── scoring_metadata.json  # the score and what it means: tier, runner-up, margin, vault
+    │                          # size, comparisons, model provenance, gated faces with reasons,
+    │                          # and the thresholds + quality gates that were in force
+    ├── coverage_report.json   # how much of the page was read: capture mode (automated vs your
+    │                          # own browser), exact counters, expired URLs, warnings
     └── report.txt             # human-readable log for a platform report or police complaint
 ```
 
@@ -522,7 +606,8 @@ Back up `data/` and you have backed up everything.
 
 ## 8. Settings you can change
 
-Stored in the local database and edited in the Scan tab:
+Stored in the local database and edited in the Scan tab (thresholds) or *My browser &
+auto-watch* (schedule and keywords):
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -540,6 +625,18 @@ Stored in the local database and edited in the Scan tab:
 | `allow_photo_upload_for_search` | `false` | Let **Find online** send the chosen photo to Google Lens / Yandex. Off = no upload, site expansion only. |
 | `discovery_max_pages` | `40` | Most sources one search may open (1–200). |
 | `discovery_max_candidates` | `400` | Most URLs one engine may return (20–2000), before de-duplication and the page cap. |
+| `high_review_threshold` | `0.60` | Score at or above which a facial finding becomes a **Strong lead** (below it, **Borderline**). |
+| `margin_floor` | `0.05` | Runner-up margin below which a finding is downgraded to **Borderline** and the card warns. |
+| `face_min_pixels` | `64` | Smallest face (longest side, pixels) that will be scored. Smaller faces are counted and gated out. |
+| `face_min_sharpness` | `30.0` | Laplacian variance needed before a face is scored; blurrier faces are gated out. |
+| `face_max_yaw` / `face_max_pitch` | `40.0` / `35.0` | Head rotation (degrees) beyond which a face is too oblique to judge. |
+| `max_faces_per_image` | `5` | Faces scored per image, ranked by area × detection score. |
+| `scheduler_enabled` | `false` | Run the saved-site scan and the word search on a schedule. |
+| `scheduler_interval_minutes` | `360` | How often the scheduler runs (60–10080). |
+| `text_pivot_keywords` | empty | Words the scheduler may search for (school, club tag, public handle). |
+| `text_pivot_engines` | `duckduckgo` | Comma-separated: `duckduckgo`, `searxng` (a local instance). |
+| `searxng_url` | empty | Address of your local SearXNG, e.g. `http://127.0.0.1:8080`. |
+| `text_pivot_max_results` | `20` | Results kept per query. |
 
 Environment variables (optional):
 
@@ -635,6 +732,13 @@ the dashboard shows a **Download browser** button instead of failing at scan tim
 | `POST` | `/api/session/login` | Open a local window for you to sign in (needs a desktop). |
 | `PUT` | `/api/session/cookies` | `{"path"}` link a Netscape `cookies.txt` export. |
 | `DELETE` | `/api/session` | Forget the saved profile + cookies link. |
+| `GET` | `/api/ingest` | Local capture status: token, extension folder, limits (localhost only). |
+| `POST` | `/api/ingest/browser-capture` | The extension/bookmarklet posts the page it read (`url`, `images[]` as data URLs, optional screenshot + HTML). Needs `Authorization: Bearer <local token>`. |
+| `POST` | `/api/ingest/archive` | Score a saved page: multipart `file` (`.html`, `.mhtml`, `.zip`) + `label`/`platform`. No network access. |
+| `GET` | `/api/ingest/bookmarklet.js` | Serves the bookmarklet source. |
+| `GET` / `POST` | `/api/text-pivot` | List the text-search engines / search your keywords and queue the results as saved sites. |
+| `GET` | `/api/scheduler` | Schedule state: enabled, interval, last run and outcome per job. |
+| `POST` | `/api/scheduler/run` | Run the due jobs now. |
 
 ## 10. Project layout
 
@@ -650,7 +754,11 @@ kidguard-local/
 │   ├── platforms.py        # Per-platform scan plans (Facebook/Instagram/TikTok/…)
 │   ├── deepwalk.py         # Whole-feed walking via yt-dlp / gallery-dl / public .json
 │   ├── sources.py          # The site roster: defaults, add/clear, per-row status
-│   ├── browser.py          # Browser launch, session handling, network filters
+│   ├── browser.py          # Browser launch (Camoufox when installed, else Chromium), sessions
+│   ├── crawler.py          # Polite multi-page harvest: Crawlee when installed, else Playwright
+│   ├── ingest.py           # Your own browser + saved pages: token, decoding, scoring
+│   ├── text_pivot.py       # Keyword discovery (DuckDuckGo / local SearXNG), never image upload
+│   ├── scheduler.py        # Recurring scans and word searches, state in SQLite
 │   ├── probe.py            # "Check public access" probes
 │   ├── self_test.py        # In-app engine validation
 │   ├── evidence.py         # Evidence locking, reports, zip bundles
@@ -663,7 +771,9 @@ kidguard-local/
 │       ├── App.jsx
 │       ├── api.js
 │       └── components/     # VaultManager, DiscoverPanel, WatchlistManager, ScanRunner,
-│                           # AccessPanel, MatchReviewTable, ui
+│                           # AccessPanel, MatchReviewTable, LocalCapture, ui
+├── extension/              # MV3 capture extension + bookmarklet (load unpacked, token only)
+├── scripts/                # eval_copy_recall.py, eval_face_calibration.py
 ├── data/                   # git-ignored: vault, evidence, database, browser_profile, session
 ├── start.sh / start.bat    # one-command launchers
 └── README.md
@@ -680,8 +790,12 @@ kidguard-local/
 | Scan says `Login wall encountered – partial scan` | Expected on many social platforms. KidGuard closes cookie/login overlays, captures what is publicly visible and tells you the scan was partial. |
 | `browser was not found` / Playwright error | Press **Download browser** in the dashboard, or run `PLAYWRIGHT_BROWSERS_PATH="$PWD/.playwright-browsers" .venv/bin/playwright install chromium` (Windows: set the same variable, then `.venv\Scripts\playwright install chromium`). |
 | Dashboard shows a "build missing" message | Run `cd frontend && npm install && npm run build`. |
+| The extension says `401` | The token in the popup does not match this install. Copy it again from *My browser & auto-watch*; it lives in `data/ingest_token`. |
+| The extension says it cannot reach KidGuard | The server must be running on `127.0.0.1:8000` (or set another address in the popup). Nothing leaves the machine either way. |
+| A capture found nothing but the page clearly shows the photo | Some CDNs refuse cross-origin reads. Save the page (Ctrl+S → *Webpage, complete*) and import it instead; the saved copy is scored locally. |
 | Photos of a *different* child match | Raise the facial threshold (0.60–0.70) and mark such findings as **False positive** so they are skipped in future scans. |
 | My child appears in a photo but nothing was found | Add more reference photos (different angles/ages), lower the facial threshold slightly, or scan the direct image/page URL. |
+| Want anti-detect browsing (optional) | `pip install camoufox && python -m camoufox fetch`, then `pip install crawlee`. KidGuard detects both and uses them; without them it falls back to Playwright Chromium with the same result shape. |
 | Windows: `pip install insightface` fails | Use Python 3.10–3.12 (not 3.13), install "Desktop development with C++" from Visual Studio Build Tools, then retry. `KIDGUARD_DISABLE_FACE=1` works without it. |
 
 Logs from `start.sh` are printed in the terminal; the backend also logs to it (`kidguard.*`).
@@ -692,6 +806,11 @@ Logs from `start.sh` are printed in the terminal; the backend also logs to it (`
   takedown submission.
 - **Not legal advice.** A finding is a lead, not proof. Verify context (family accounts, school
   consent lists) before making allegations or filing reports.
+- **Thresholds ship uncalibrated for your child.** The defaults come from a handful of public
+  proxy pairs. Run `scripts/eval_face_calibration.py` with your own labelled photos before treating
+  any number here as a measurement of your child.
+- **No CAPTCHA solving, ever.** If a site challenges an automated visitor, the scan records
+  `blocked_auth` and stops. Use the browser capture route instead of trying to defeat it.
 - **Public pages only.** KidGuard visits pages as an anonymous visitor. Do not use it to access
   private data, and respect the terms of service of the sites you scan. Keep the scan delays
   polite; aggressive scanning can get your IP blocked.

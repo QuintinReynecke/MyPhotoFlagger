@@ -36,7 +36,9 @@ export default function SourceHealth({ refreshKey = 0 }) {
   }, [load, refreshKey]);
 
   if (!sources.length) return null;
-  const troubled = sources.filter((source) => source.status !== "ok");
+  const troubled = sources.filter(
+    (source) => !["complete", "ok", "browser_assisted"].includes(source.status)
+  );
 
   return (
     <Card className="p-5">

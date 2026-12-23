@@ -229,7 +229,7 @@ def test_scan_checklist_lists_every_source_and_ticks_it(gallery_site, face_a):
     assert set(sources) == {entry["url"] for entry in entries}
 
     album = sources[f"{gallery_site}/gallery/photo-album/"]
-    assert album["status"] == "ok"
+    assert album["status"] == "complete"
     assert album["images"] >= 1
     assert album["matches"] == 1
     assert album["label"]
