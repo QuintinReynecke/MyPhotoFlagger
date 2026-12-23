@@ -8,7 +8,7 @@ Two open-source engines do the talking:
 
 * ``yt-dlp`` for feeds it already paginates (TikTok profiles, Pinterest boards).
 * ``gallery-dl`` for the image-first sites (Instagram profiles, Facebook photo
-  albums), which only answer when the parent's own session is available.
+  albums) for as long as the platform serves them to an anonymous visitor.
 
 Everything stays on this machine: the engines run in-process or as a local
 subprocess, and only public pages are requested. A platform that refuses
@@ -66,7 +66,7 @@ class WalkResult:
     posts_walked: int = 0
     posts_total: int | None = None
     offset: int = 0
-    needs_session: bool = False
+    login_wall: bool = False
     exhausted: bool = False
     note: str = ""
     error: str | None = None
@@ -76,8 +76,8 @@ class WalkResult:
         return len(self.items)
 
     def summary(self) -> str:
-        if self.needs_session:
-            return self.note or "This site only shows a stub without your own session."
+        if self.login_wall:
+            return self.note or "The site showed only a login stub to visitors."
         if self.error:
             return self.error
         posts = f"{self.posts_walked} post{'' if self.posts_walked == 1 else 's'}"
@@ -99,7 +99,6 @@ def _ytdlp_entries(
     *,
     first: int,
     last: int,
-    cookies: Path | None,
     delay: float = 1.0,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Return flat playlist entries ``first..last`` (1-based) and the playlist info."""
@@ -117,8 +116,6 @@ def _ytdlp_entries(
         "noplaylist": False,
         "ignoreerrors": "only_download",
     }
-    if cookies is not None:
-        options["cookiefile"] = str(cookies)
     with yt_dlp.YoutubeDL(options) as ydl:
         info = ydl.extract_info(url, download=False) or {}
     entries = [entry for entry in (info.get("entries") or []) if entry]
@@ -189,7 +186,6 @@ def _gallery_dl_items(
     *,
     first: int,
     last: int,
-    cookies: Path | None,
     delay: float = 2.0,
 ) -> tuple[list[dict[str, Any]], str]:
     """Run gallery-dl in metadata mode: one dict per image, plus its own log."""
@@ -210,8 +206,6 @@ def _gallery_dl_items(
         "-o",
         f"extractor.*.sleep-request={delay}",
     ]
-    if cookies is not None:
-        command += ["--cookies", str(cookies)]
     command.append(url)
     try:
         completed = subprocess.run(  # noqa: S603 - fixed argv, local engine
@@ -239,11 +233,9 @@ def _gallery_dl_items(
 # Platform walkers
 # --------------------------------------------------------------------------- #
 def _walk_ytdlp_feed(
-    url: str, platform_key: str, *, limit: int, offset: int, cookies: Path | None
+    url: str, platform_key: str, *, limit: int, offset: int
 ) -> WalkResult:
-    entries, info = _ytdlp_entries(
-        url, first=offset + 1, last=offset + limit, cookies=cookies
-    )
+    entries, info = _ytdlp_entries(url, first=offset + 1, last=offset + limit)
     items: list[WalkItem] = []
     for entry in entries:
         image_url, width, height = _largest_thumbnail(entry)
@@ -280,33 +272,16 @@ def _walk_gallery_dl(
     *,
     limit: int,
     offset: int,
-    cookies: Path | None,
 ) -> WalkResult:
-    if cookies is None:
-        return WalkResult(
-            platform=platform_key,
-            engine="gallery-dl",
-            url=url,
-            offset=offset,
-            needs_session=True,
-            note=(
-                f"{platforms.PLATFORMS[platform_key].name} shows only a stub to visitors "
-                "without a login. Turn on “Use my own browser session” so the full feed "
-                "can be walked."
-            ),
-        )
     try:
-        rows, detail = _gallery_dl_items(
-            url, first=offset + 1, last=offset + limit, cookies=cookies
-        )
+        rows, detail = _gallery_dl_items(url, first=offset + 1, last=offset + limit)
     except (RuntimeError, subprocess.TimeoutExpired, FileNotFoundError) as exc:
         return WalkResult(
             platform=platform_key,
             engine="gallery-dl",
             url=url,
             offset=offset,
-            needs_session=True,
-            error=f"Could not walk the feed with your session: {exc}",
+            error=f"Could not walk the feed: {exc}",
             note="The feed walk failed; the page scan still ran.",
         )
     if not rows:
@@ -317,11 +292,10 @@ def _walk_gallery_dl(
                 engine="gallery-dl",
                 url=url,
                 offset=offset,
-                needs_session=True,
+                login_wall=True,
                 note=(
-                    f"Your saved {platforms.PLATFORMS[platform_key].name} session "
-                    "is not signed in (or has expired). Sign in again under "
-                    "'Public scanning first' on the Scan tab to walk the whole feed."
+                    f"{platforms.PLATFORMS[platform_key].name} asked for a login "
+                    "instead of showing the feed, so only the public page was read."
                 ),
             )
         return WalkResult(
@@ -329,11 +303,10 @@ def _walk_gallery_dl(
             engine="gallery-dl",
             url=url,
             offset=offset,
-            needs_session=True,
+            login_wall=True,
             note=(
                 f"{platforms.PLATFORMS[platform_key].name} returned no posts for "
-                "this address — check the link, or use an optional login you "
-                "already have."
+                "this address — check the link."
             ),
         )
     items = [
@@ -360,9 +333,7 @@ def _walk_gallery_dl(
     return result
 
 
-def _walk_reddit(
-    url: str, *, limit: int, offset: int, cookies: Path | None
-) -> WalkResult:
+def _walk_reddit(url: str, *, limit: int, offset: int) -> WalkResult:
     """Reddit still paginates through a public ``.json`` listing."""
     path = url.split("?")[0].rstrip("/")
     if not path.endswith(".json"):
@@ -480,7 +451,6 @@ def walk(
     platform_key: str | None = None,
     limit: int = DEFAULT_LIMIT,
     offset: int = 0,
-    cookies: Path | None = None,
 ) -> WalkResult:
     """Walk as much of a public feed as the platform will serve us."""
     key = platform_key or platforms.detect(url).key
@@ -493,9 +463,7 @@ def walk(
         )
     if key in {"tiktok", "pinterest"}:
         try:
-            return _walk_ytdlp_feed(
-                url, key, limit=limit, offset=offset, cookies=cookies
-            )
+            return _walk_ytdlp_feed(url, key, limit=limit, offset=offset)
         except Exception as exc:  # pragma: no cover - network realities
             return WalkResult(
                 platform=key,
@@ -506,7 +474,7 @@ def walk(
             )
     if key == "reddit":
         try:
-            return _walk_reddit(url, limit=limit, offset=offset, cookies=cookies)
+            return _walk_reddit(url, limit=limit, offset=offset)
         except Exception as exc:  # pragma: no cover - network realities
             return WalkResult(
                 platform="reddit",
@@ -515,22 +483,21 @@ def walk(
                 offset=offset,
                 error=f"Feed walk stopped early: {type(exc).__name__}: {exc}",
             )
-    return _walk_gallery_dl(url, key, limit=limit, offset=offset, cookies=cookies)
+    return _walk_gallery_dl(url, key, limit=limit, offset=offset)
 
 
 def _main(argv: Iterable[str]) -> int:  # pragma: no cover - manual probe
     args = list(argv)
     if not args:
-        print("usage: python -m deepwalk <url> [limit] [cookies.txt]")
+        print("usage: python -m deepwalk <url> [limit]")
         return 2
     url = args[0]
     limit = int(args[1]) if len(args) > 1 else 60
-    cookies = Path(args[2]) if len(args) > 2 else None
-    result = walk(url, limit=limit, cookies=cookies)
+    result = walk(url, limit=limit)
     print(f"{result.platform} / {result.engine}: {result.summary()}")
     for item in result.items[:10]:
         print(f"  {item.image_url[:90]}  <- {item.post_url[:70]}")
-    return 0 if result.items or result.needs_session else 1
+    return 0 if result.items or result.login_wall else 1
 
 
 if __name__ == "__main__":  # pragma: no cover

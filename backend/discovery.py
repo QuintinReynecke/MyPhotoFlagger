@@ -1,15 +1,9 @@
-"""Find candidate pages for a vault photo instead of waiting for pasted URLs.
+"""Find the public pages worth opening, without ever uploading a photo.
 
-Two families of engine live here:
-
-* **Reverse image search** (``lens``, ``yandex``) asks a provider's own image
-  index where else a photo appears. No such index is public or free-standing, so
-  the reference photo has to be uploaded to that provider for the query to exist
-  at all. These engines therefore only run when the parent switched
-  ``allow_photo_upload_for_search`` on.
-* **Site expansion** (``expand``) never sends the photo anywhere: it reads a
-  site's sitemap and front-page links to reach more public galleries on a domain
-  that is already on the watchlist.
+Every engine here is text-only. Keyword fan-out asks a search engine which public
+pages mention the words the parent typed; site expansion reads a site's sitemap
+and links to reach more of its public galleries. The photo itself never leaves
+this computer — no provider ever receives it.
 
 Engines only ever *propose* pages. The scanner then opens every one of them and
 the local vision engine decides what actually matches, so a wrong suggestion
@@ -18,35 +12,19 @@ costs a page view, never a false finding.
 
 from __future__ import annotations
 
-import html as html_module
 import re
 import threading
-import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlparse
 
 import browser as browser_module
 import database
-import paths
 import platforms
 import sources as sources_module
+import text_pivot
 from playwright.sync_api import sync_playwright
-
-# Wording a provider uses when it refuses an automated query.
-BLOCK_MARKERS = (
-    "captcha",
-    "/sorry/",
-    "our systems have detected",
-    "are you a robot",
-    "unusual traffic",
-    "verify you are human",
-    "confirm you are not a robot",
-    "confirm you're not a robot",
-    "pardon our interruption",
-)
 
 # Never worth downloading or crawling.
 NOISE_SUFFIXES = (
@@ -121,18 +99,6 @@ class Engine:
 
 ENGINES: tuple[Engine, ...] = (
     Engine(
-        key="lens",
-        name="Google Lens",
-        uploads_photo=True,
-        note="Sends this photo to Google and reads the public 'find image source' list.",
-    ),
-    Engine(
-        key="yandex",
-        name="Yandex Images",
-        uploads_photo=True,
-        note="Sends this photo to Yandex, whose index often still holds re-posts Lens has dropped.",
-    ),
-    Engine(
         key="expand",
         name="Site expansion (no upload)",
         uploads_photo=False,
@@ -164,31 +130,16 @@ class EngineRun:
 
 
 def catalogue(settings: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    settings = settings or database.get_settings()
-    consent = bool(settings.get("allow_photo_upload_for_search", False))
     return [
         {
             "key": engine.key,
             "name": engine.name,
-            "uploads_photo": engine.uploads_photo,
+            "uploads_photo": False,
             "note": engine.note,
-            "ready": consent or not engine.uploads_photo,
+            "ready": True,
         }
         for engine in ENGINES
     ]
-
-
-# --------------------------------------------------------------------------- #
-# Harvesting result pages
-# --------------------------------------------------------------------------- #
-def _unwrap(url: str) -> str:
-    """Pull the real destination out of a provider's redirect wrapper."""
-    parsed = urlparse(url)
-    for key in ("q", "url", "img_url", "u", "target"):
-        values = parse_qs(parsed.query).get(key)
-        if values and values[0].startswith("http"):
-            return values[0]
-    return url
 
 
 NOISE_HOSTS = ("www.w3.org", "w3.org", "schema.org", "gstatic.com")
@@ -205,54 +156,6 @@ def _is_noise(url: str) -> bool:
     if path.endswith(NOISE_SUFFIXES):
         return True
     return any(marker in f"{path}?{parsed.query}".lower() for marker in NOISE_PATHS)
-
-
-def harvest(
-    page_html: str, engine_key: str, *, limit: int = 100
-) -> tuple[list[str], list[str]]:
-    """Split a result page into (pages, image URLs), de-duplicated and cleaned."""
-    engine = ENGINES_BY_KEY.get(engine_key)
-    text = html_module.unescape(page_html.replace("\\/", "/"))
-    found = _URL_PATTERN.findall(text)
-    found += re.findall(r'(?:src|href|data-src)=["\']([^"\']+)["\']', text)
-
-    pages: list[str] = []
-    images: list[str] = []
-    seen: set[str] = set()
-    provider_host = {
-        "lens": ("google.",),
-        "yandex": ("yandex.", "yastatic."),
-    }.get(engine_key, ())
-
-    for raw in found:
-        url = raw.rstrip(".,;)\\]}\"'")
-        if not url.startswith("http"):
-            continue
-        url = _unwrap(url)
-        if _is_noise(url):
-            continue
-        host = (urlparse(url).hostname or "").lower()
-        if any(
-            host.startswith(prefix) or f".{prefix}" in host for prefix in provider_host
-        ):
-            continue
-        key = url.split("#", 1)[0]
-        if key in seen:
-            continue
-        seen.add(key)
-        if platforms.image_from_url(url):
-            images.append(url)
-        else:
-            pages.append(url)
-        if len(pages) + len(images) >= limit:
-            break
-
-    if engine is not None and engine.key == "yandex":
-        # Yandex result pages carry the full-size original in JSON blobs.
-        images = [
-            url for url in images if "yandex" not in (urlparse(url).hostname or "")
-        ]
-    return pages, images
 
 
 SOCIAL_PLATFORMS = (
@@ -333,126 +236,10 @@ def platform_coverage(
                 "sources": int(row.get("sources") or 0),
                 "images": int(row.get("images") or 0),
                 "matches": int(row.get("matches") or 0),
-                "hint": platform.login_hint if platform else "",
+                "hint": platform.public_hint if platform else "",
             }
         )
     return report
-
-
-def _blocked(page_html: str) -> bool:
-    lowered = page_html[:200_000].lower()
-    return any(marker in lowered for marker in BLOCK_MARKERS)
-
-
-def _blocked_url(url: str) -> bool:
-    return any(marker in (url or "").lower() for marker in BLOCK_MARKERS)
-
-
-# --------------------------------------------------------------------------- #
-# Engines
-# --------------------------------------------------------------------------- #
-def _post_file(context: Any, url: str, field_name: str, image_path: str) -> Any:
-    with open(image_path, "rb") as handle:
-        payload = handle.read()
-    return context.request.post(
-        url,
-        multipart={
-            field_name: {
-                "name": Path(image_path).name or "photo.jpg",
-                "mimeType": "image/jpeg",
-                "buffer": payload,
-            }
-        },
-        timeout=60_000,
-        max_redirects=8,
-    )
-
-
-def _run_lens(context: Any, image_path: str, limit: int) -> EngineRun:
-    run = EngineRun(ENGINES_BY_KEY["lens"].key, ENGINES_BY_KEY["lens"].name)
-    url = f"https://lens.google.com/v3/upload?stcs={int(time.time() * 1000)}&ep=subb"
-    response = _post_file(context, url, "encoded_image", image_path)
-    if _blocked_url(response.url):
-        return _lens_blocked(run)
-    body = response.text()
-    if _blocked(body):
-        return _lens_blocked(run)
-    # The upload answer is a JavaScript shell: the results only exist once the
-    # page runs, so open it like a visitor instead of reading the raw response.
-    page = context.new_page()
-    try:
-        page.goto(response.url, wait_until="domcontentloaded", timeout=45_000)
-        if _blocked_url(page.url):
-            return _lens_blocked(run)
-        page.wait_for_timeout(2000)
-        try:
-            page.wait_for_load_state("networkidle", timeout=10_000)
-        except Exception:
-            pass
-        rendered = page.content()
-    finally:
-        page.close()
-    if _blocked(rendered):
-        return _lens_blocked(run)
-    run.pages, run.images = harvest(rendered, "lens", limit=limit)
-    return _finish(run)
-
-
-def _lens_blocked(run: EngineRun) -> EngineRun:
-    run.status = "blocked"
-    run.note = "Google asked for a captcha — solve it in the login window, then retry."
-    return run
-
-
-def _run_yandex(context: Any, image_path: str, limit: int) -> EngineRun:
-    run = EngineRun(ENGINES_BY_KEY["yandex"].key, ENGINES_BY_KEY["yandex"].name)
-    page = context.new_page()
-    try:
-        # The old apphost upload endpoint now answers "Incorrect avatar size", so
-        # upload through the search page the way a visitor does.
-        page.goto(
-            "https://yandex.com/images/", wait_until="domcontentloaded", timeout=45_000
-        )
-        picker = page.query_selector('input[type="file"]')
-        if picker is None:
-            run.status = "error"
-            run.note = "Yandex did not offer an upload field."
-            return run
-        picker.set_input_files(image_path)
-        if not _wait_for_yandex_results(page):
-            blocked = _blocked(page.content()) or _blocked_url(page.url)
-            if blocked:
-                return _yandex_blocked(run)
-            run.status = "empty"
-            run.note = "Yandex accepted the upload but showed no result page."
-            return run
-        page.wait_for_timeout(2500)
-        result_html = page.content()
-        result_url = page.url
-    finally:
-        page.close()
-    if _blocked(result_html) or _blocked_url(result_url):
-        return _yandex_blocked(run)
-    run.pages, run.images = harvest(result_html, "yandex", limit=limit)
-    return _finish(run)
-
-
-def _wait_for_yandex_results(page: Any, timeout_ms: int = 30_000) -> bool:
-    deadline = time.monotonic() + timeout_ms / 1000
-    while time.monotonic() < deadline:
-        url = page.url or ""
-        if "rpt=imageview" in url or "cbir_id" in url:
-            return True
-        if _blocked_url(url):
-            return False
-        page.wait_for_timeout(500)
-    return False
-
-
-def _yandex_blocked(run: EngineRun) -> EngineRun:
-    run.status = "blocked"
-    run.note = "Yandex asked for a captcha — solve it in the login window, then retry."
-    return run
 
 
 def _same_site(url: str, base: str) -> bool:
@@ -546,13 +333,33 @@ def _page_links(context: Any, seed: str, limit: int) -> list[str]:
     return chosen
 
 
-def _run_expand(context: Any, seed: str, limit: int) -> EngineRun:
+def _run_expand(context: Any, seed: str, limit: int, *, depth: int = 2) -> EngineRun:
+    """The seed, its sitemap, then its own gallery links — bounded both ways.
+
+    `depth` counts link hops away from the seed and `limit` caps the total pages,
+    so a site with thousands of galleries cannot turn one scan into a crawl of
+    the whole domain.
+    """
     run = EngineRun(ENGINES_BY_KEY["expand"].key, ENGINES_BY_KEY["expand"].name)
     pages = _sitemap_pages(context, seed, limit)
-    if len(pages) < limit:
-        for candidate in _page_links(context, seed, limit - len(pages)):
-            if candidate not in pages:
+    seen = {seed, *pages}
+    frontier = [seed]
+    for _hop in range(max(0, depth)):
+        if not frontier or len(pages) >= limit:
+            break
+        discovered: list[str] = []
+        for page_url in frontier:
+            if len(pages) >= limit:
+                break
+            for candidate in _page_links(context, page_url, limit - len(pages)):
+                if candidate in seen:
+                    continue
+                seen.add(candidate)
                 pages.append(candidate)
+                discovered.append(candidate)
+                if len(pages) >= limit:
+                    break
+        frontier = discovered
     if seed not in pages:
         pages.insert(0, seed)
     run.pages = pages[:limit]
@@ -574,55 +381,31 @@ def run_engine(
     engine_key: str,
     context: Any,
     *,
-    image_path: str | None = None,
     seed_url: str | None = None,
     limit: int = 100,
+    depth: int = 2,
     log: Callable[[str, str], None] | None = None,
 ) -> EngineRun:
     """Run one engine and never raise: a broken provider must not kill a job."""
     engine = ENGINES_BY_KEY.get(engine_key)
     if engine is None:
         return EngineRun(engine_key, engine_key, "error", note="Unknown engine.")
-
-    def say(level: str, message: str) -> None:
-        if log is not None:
-            log(level, message)
-
+    if not seed_url:
+        return EngineRun(
+            engine.key, engine.name, "skipped", note="Needs a site to start from."
+        )
+    if log is not None:
+        log("info", f"{engine.name}: reading {seed_url}")
     try:
-        if engine.key == "expand":
-            if not seed_url:
-                return EngineRun(
-                    engine.key, engine.name, "skipped", note="Needs a seed site URL."
-                )
-            return _run_expand(context, seed_url, limit)
-        if not image_path:
-            return EngineRun(
-                engine.key, engine.name, "skipped", note="Needs a vault photo."
-            )
-        if engine.key == "lens":
-            run = _run_lens(context, image_path, limit)
-        elif engine.key == "yandex":
-            run = _run_yandex(context, image_path, limit)
-        else:  # pragma: no cover - guarded by the registry above
-            return EngineRun(engine.key, engine.name, "error", note="Not implemented.")
+        return _run_expand(context, seed_url, limit, depth=depth)
     except Exception as exc:
-        say("warn", f"{engine.name} failed: {type(exc).__name__}: {exc}")
+        if log is not None:
+            log("warn", f"{engine.name} failed: {type(exc).__name__}: {exc}")
         return EngineRun(
             engine.key, engine.name, "error", note=f"{type(exc).__name__}: {exc}"
         )
 
-    if run.status == "blocked":
-        say("warn", f"{engine.name}: {run.note}")
-    elif run.status == "empty":
-        say("info", f"{engine.name}: {run.note}")
-    else:
-        say("info", f"{engine.name}: {run.note}")
-    return run
 
-
-# --------------------------------------------------------------------------- #
-# Job orchestration
-# --------------------------------------------------------------------------- #
 def _host(url: str) -> str:
     return (urlparse(url).hostname or url)[:60]
 
@@ -631,14 +414,6 @@ def entry_label(run: EngineRun, url: str) -> str:
     if platforms.image_from_url(url):
         return f"{run.name} · direct image"
     return f"{run.name} · {_host(url)}"
-
-
-def photo_path(photo: dict[str, Any]) -> Path:
-    """`rel_path` is relative to the data folder, not to the vault folder."""
-    path = paths.from_rel(photo.get("rel_path"))
-    if path is None or not path.exists():
-        raise FileNotFoundError(f"reference photo for #{photo.get('id')} is gone")
-    return path
 
 
 def plural(count: int, noun: str) -> str:
@@ -650,6 +425,14 @@ class DiscoveryRequest:
     photo_ids: list[int] | None = None
     engines: list[str] | None = None
     seed_urls: list[str] | None = None
+    # Words the parent typed (a school name, a club tag). Only these leave the
+    # machine, never a photo.
+    keywords: str = ""
+    # Fan-out across the major public platforms, plus a plain web search.
+    fan_out: bool = True
+    # How many same-site pages to open per seed while expanding it.
+    link_depth: int = 2
+    max_pages: int | None = None
 
 
 class DiscoveryManager:
@@ -727,10 +510,14 @@ class DiscoveryManager:
             status["login_walls"] = outcome.login_walls
             status["current_label"] = scanner.current_label
             status["current_url"] = scanner.current_url
-        # Read live: the UI unlocks the upload engines the moment consent is granted.
-        status["allow_photo_upload_for_search"] = bool(
-            database.get_settings().get("allow_photo_upload_for_search", False)
-        )
+        total = int(status.get("pages_total") or 0)
+        done = int(status.get("pages_done") or 0)
+        if status.get("state") == "finished":
+            status["percent"] = 100
+        elif total:
+            status["percent"] = min(99, int(done * 100 / total))
+        else:
+            status["percent"] = 0
         return status
 
     # -- lifecycle ----------------------------------------------------- #
@@ -751,31 +538,19 @@ class DiscoveryManager:
         if not chosen:
             raise RuntimeError("Those vault photos no longer exist.")
 
-        requested = request.engines or ["lens", "yandex", "expand"]
+        requested = request.engines or ["expand"]
         engines = [key for key in requested if key in ENGINES_BY_KEY]
         if not engines:
-            raise RuntimeError("Pick at least one engine.")
-        uploads = [
-            ENGINES_BY_KEY[key] for key in engines if ENGINES_BY_KEY[key].uploads_photo
-        ]
-        if uploads and not settings.get("allow_photo_upload_for_search", False):
-            names = ", ".join(engine.name for engine in uploads)
-            raise RuntimeError(
-                f"{names} can only answer if the photo is uploaded to them. "
-                "Turn on 'Send photos to search engines' first, or search without upload."
-            )
+            engines = ["expand"]
 
         seeds = [seed for seed in (request.seed_urls or []) if seed.startswith("http")]
-        if "expand" in engines and not seeds:
+        if not seeds:
             seeds = sources_module.scan_seeds()
-            if not seeds:
-                engines = [key for key in engines if key != "expand"]
-                if not engines:
-                    raise RuntimeError(
-                        "There is nothing to check yet: switch a site on under "
-                        "More options → Sites & settings, or allow the internet search "
-                        "engines to look for the photo across the whole web."
-                    )
+        if not seeds and not request.keywords.strip():
+            raise RuntimeError(
+                "There is nothing to check yet: add a photo and try again, or paste "
+                "the public link you are worried about."
+            )
 
         scan_id = database.create_scan(max(1, len(engines) + len(seeds)))
         self._stop.clear()
@@ -799,13 +574,14 @@ class DiscoveryManager:
                 "sources": [],
                 "platforms": [],
                 "cleared": 0,
-                "message": "Asking the search engines where this photo appears…",
+                "keywords": request.keywords.strip(),
+                "message": "Looking for public pages to check…",
             }
             self._scanner = None
 
         self._thread = threading.Thread(
             target=self._worker,
-            args=(scan_id, settings, chosen, engines, seeds),
+            args=(scan_id, settings, chosen, engines, seeds, request),
             name=f"kidguard-discover-{scan_id}",
             daemon=True,
         )
@@ -864,14 +640,18 @@ class DiscoveryManager:
         photos: list[dict[str, Any]],
         engines: list[str],
         seeds: list[str],
+        request: DiscoveryRequest | None = None,
     ) -> None:
+        request = request or DiscoveryRequest()
         runs: list[EngineRun] = []
         status = "completed"
         message = ""
         limit = int(settings.get("discovery_max_candidates", 400))
         try:
-            runs = self._discover(settings, photos, engines, seeds, limit)
-            entries = self._entries(runs, settings, seeds)
+            runs = self._discover(settings, engines, seeds, limit, request)
+            entries = self._entries(
+                runs, settings, seeds, cap=request.max_pages or None
+            )
             if not entries:
                 status = "empty"
                 message = "The engines returned no public sources to check."
@@ -895,10 +675,18 @@ class DiscoveryManager:
                         f" {plural(outcome.login_walls, 'site')} showed a login wall, "
                         "so only the public part was checked."
                     )
+                if status == "stopped":
+                    message = f"Search stopped by you. {message}"
         except Exception as exc:  # pragma: no cover - defensive
-            status = "error"
-            message = f"Search failed: {type(exc).__name__}: {exc}"
-            self.add_log("error", message)
+            # A stop is the parent's decision, not a failure.
+            if self._stop.is_set() or type(exc).__name__ == "ScanStopped":
+                status = "stopped"
+                message = "Search stopped by you."
+                self.add_log("info", message)
+            else:
+                status = "error"
+                message = f"Search failed: {type(exc).__name__}: {exc}"
+                self.add_log("error", message)
         finally:
             outcome = self._scanner.outcome if self._scanner is not None else None
             scanner = self._scanner
@@ -918,9 +706,8 @@ class DiscoveryManager:
                 "completed": "finished",
                 "complete": "finished",
                 "partial": "finished",
-                "blocked_auth": "finished",
+                "login_wall": "finished",
                 "blocked_robots": "finished",
-                "browser_assisted": "finished",
                 "empty": "finished",
                 "stopped": "stopped",
                 "error": "error",
@@ -940,80 +727,77 @@ class DiscoveryManager:
             )
             with self._lock:
                 self._scanner = None
-            kept = database.list_ephemeral_photos()
-            if kept:
-                self.add_log(
-                    "info",
-                    f"Kept the {plural(len(kept), 'photo')} you uploaded so you can "
-                    "compare it with the findings. Delete it with “Finish session”.",
-                )
+
+    def _keyword_fan_out(self, settings: dict[str, Any], keywords: str) -> EngineRun:
+        """Ask a public search engine which pages mention the parent's words.
+
+        Text only: the photo never leaves this computer. One query per public
+        platform keeps the number of requests (and the wait) honest.
+        """
+        run = EngineRun("keywords", "Keyword search across public sites")
+        queries = text_pivot.platform_queries(
+            keywords, limit=int(settings.get("scan_all_max_queries", 12))
+        )
+        if not queries:
+            run.status = "skipped"
+            run.note = "No keywords were typed, so no keyword search was made."
+            return run
+        self._set(current_label="Keyword search", current_url="")
+        self.add_log(
+            "info",
+            f"Asking a public search engine about {plural(len(queries), 'query')} "
+            "(only the words you typed are sent, never a photo).",
+        )
+        report = text_pivot.discover_queries(queries, settings=settings)
+        run.pages = [item["url"] for item in report["results"]]
+        run.images = []
+        for error in report["errors"]:
+            self.add_log("warn", f"Keyword search: {error}")
+        if report["errors"] and not run.pages:
+            run.status = "error"
+            run.note = report["errors"][0]
+        elif not run.pages:
+            run.status = "empty"
+            run.note = "The keyword search found no public pages."
+        else:
+            run.note = f"{plural(len(run.pages), 'public page')} mention those words."
+        return run
 
     def _discover(
         self,
         settings: dict[str, Any],
-        photos: list[dict[str, Any]],
         engines: list[str],
         seeds: list[str],
         limit: int,
+        request: DiscoveryRequest | None = None,
     ) -> list[EngineRun]:
+        request = request or DiscoveryRequest()
         runs: list[EngineRun] = []
+        if request.fan_out and request.keywords.strip():
+            run = self._keyword_fan_out(settings, request.keywords)
+            runs.append(run)
+            self._record(run)
         with sync_playwright() as playwright:
-            browser, context, info = browser_module.build_context(playwright, settings)
+            browser, context, _info = browser_module.build_context(playwright, settings)
             self.add_log(
-                "info",
-                "Searching as "
-                + (
-                    "your own logged-in browser"
-                    if info.get("own_session")
-                    else "an anonymous visitor"
-                )
-                + ".",
+                "info", "Looking as an anonymous visitor — no account, no cookie jar."
             )
             try:
                 for engine_key in engines:
                     if self._stop.is_set():
                         break
-                    engine = ENGINES_BY_KEY[engine_key]
-                    if engine.key == "expand":
-                        for seed in seeds:
-                            if self._stop.is_set():
-                                break
-                            self._set(current_label=seed, current_url=seed)
-                            run = run_engine(
-                                engine.key,
-                                context,
-                                seed_url=seed,
-                                limit=limit,
-                                log=self.add_log,
-                            )
-                            runs.append(run)
-                            self._record(run)
-                        continue
-
-                    for photo in photos[:3]:
+                    for seed in seeds:
                         if self._stop.is_set():
                             break
-                        try:
-                            image_path = str(photo_path(photo))
-                        except FileNotFoundError as error:
-                            self.add_log(
-                                "warn", f"Skipping photo #{photo['id']}: {error}"
-                            )
-                            continue
-                        self._set(current_label=engine.name, current_url="")
-                        self.add_log(
-                            "info",
-                            f"Asking {engine.name} where photo #{photo['id']} appears…",
-                        )
+                        self._set(current_label=seed, current_url=seed)
                         run = run_engine(
-                            engine.key,
+                            engine_key,
                             context,
-                            image_path=image_path,
+                            seed_url=seed,
                             limit=limit,
+                            depth=max(0, int(request.link_depth)),
                             log=self.add_log,
                         )
-                        if len(photos) > 1:
-                            run.name = f"{engine.name} · photo #{photo['id']}"
                         runs.append(run)
                         self._record(run)
             finally:
@@ -1064,8 +848,9 @@ class DiscoveryManager:
         runs: list[EngineRun],
         settings: dict[str, Any],
         seeds: list[str] | None = None,
+        cap: int | None = None,
     ) -> list[dict[str, Any]]:
-        cap = int(settings.get("discovery_max_pages", 40))
+        cap = int(cap or settings.get("discovery_max_pages", 40))
         entries: list[dict[str, Any]] = []
         seen: set[str] = set()
         # The places the parent chose are scanned even when the engines propose
@@ -1150,7 +935,7 @@ class DiscoveryManager:
         self._set(
             stage="scanning",
             pages_total=len(entries),
-            message=f"Checking {len(entries)} source(s) the engines proposed…",
+            message=f"Opening {plural(len(entries), 'public page')} to look for photos…",
         )
         self.add_log(
             "info",

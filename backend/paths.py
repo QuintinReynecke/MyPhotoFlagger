@@ -38,10 +38,6 @@ def vault_dir() -> Path:
     return data_dir() / "vault"
 
 
-def session_dir() -> Path:
-    return data_dir() / "session"
-
-
 def evidence_dir() -> Path:
     return data_dir() / "evidence"
 
@@ -92,7 +88,6 @@ def ensure_dirs() -> None:
     for path in (
         data_dir(),
         vault_dir(),
-        session_dir(),
         pending_evidence_dir(),
         verified_evidence_dir(),
         bundle_dir(),

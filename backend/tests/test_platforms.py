@@ -202,7 +202,7 @@ def test_catalogue_mentions_every_platform_with_copy():
     for key in ("facebook", "instagram", "tiktok", "web"):
         assert key in entries
         assert entries[key]["coverage"]
-    assert entries["instagram"]["login_hint"]
+    assert entries["instagram"]["public_hint"]
 
 
 def test_account_name_falls_back_to_the_profile_in_the_url():

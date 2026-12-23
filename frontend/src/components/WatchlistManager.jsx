@@ -18,14 +18,12 @@ import {
 const STATUS = {
   complete: { tone: "good", label: "Last scan read the page" },
   partial: { tone: "amber", label: "Partial scan – not everything was read" },
-  blocked_auth: { tone: "amber", label: "Login wall – nothing public was read" },
+  login_wall: { tone: "amber", label: "Login wall – nothing public was read" },
   blocked_robots: { tone: "amber", label: "robots.txt asked us to stop" },
-  browser_assisted: { tone: "brand", label: "Read in your own browser" },
   empty: { tone: "neutral", label: "Opened, no images" },
   error: { tone: "alert", label: "Could not open page" },
   // Rows written by older versions keep their meaning.
   ok: { tone: "good", label: "Last scan OK" },
-  login_wall: { tone: "amber", label: "Login wall – partial scan" },
 };
 
 const PLATFORM_LABEL = {
@@ -190,8 +188,9 @@ export default function WatchlistManager({ onScanQueued }) {
         </form>
         <p className="mt-3 flex items-start gap-2 rounded-lg bg-paper-deep px-3 py-2 pr-4 text-xs leading-snug text-ink-soft">
           <Icon name="alert" className="mt-0.5 size-3.5 shrink-0 text-amber" />
-          Pages behind a login can still be scanned, but only the public preview is visible, so results are partial.
-          KidGuard reports that clearly instead of failing silently.
+          Pages behind a login only show their public preview, so a scan of them
+          stays partial. KidGuard never signs in, and says so plainly instead of
+          failing silently.
         </p>
       </Card>
 

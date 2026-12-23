@@ -2,13 +2,13 @@
 
 **A free, open-source, local-only watchtower for your child's photos.**
 
-Give it one photo and it asks the image search engines where else that photo appears, opens every
-source they return, compares each image against your own reference photos, and gives you a clear,
-verifiable evidence log of what matched and why — so *you* can decide whether it is a leak. You can
-still add specific public pages yourself when you want a particular gallery watched.
+Two steps, no account. Drop your child's photos into the local vault, press **Scan the public web**,
+and read what came back: who posted it, where it lives, and exactly why it matched — so *you* decide
+whether it is a leak. KidGuard opens only public pages, as an anonymous visitor, and compares every
+picture it finds on your own machine.
 
-It runs entirely on your own computer. There is no account, no cloud, no paid API, and no upload
-of your child's photos. Ever.
+There is no login, no cookie import, no cloud, no paid API, and no upload of your child's photos.
+Not to Google, not to Yandex, not anywhere.
 
 ---
 
@@ -37,8 +37,9 @@ of your child's photos. Ever.
 | Does | Does not |
 | --- | --- |
 | Store approved photos of your child in a local vault | Send your photos to any server, ever |
-| Search for copies of a photo across the public web, starting from that photo alone | See behind a login, a closed group, or a profile that blocks anonymous visitors |
-| Open public URLs (and each platform's public plugin/embed) in a hidden local browser and collect images | Log into private accounts for you without your say-so |
+| Index each photo locally: pHash, PDQ hash and 512-d face embeddings | Upload a photo to Google Lens, Yandex, Bing or TinEye |
+| Search the public web using **words you type** (a school name, a club tag) plus the **public pages you save** | Sign in to any platform, keep a cookie jar, or import a session |
+| Open public pages and platform previews in a hidden local browser and collect their images | See behind a login, a closed group, or a profile that blocks anonymous visitors |
 | Match images by perceptual hash (exact, resized, re-compressed, lightly cropped copies) | Guarantee that a match is a leak |
 | Match faces locally with InsightFace (512-d embeddings, CPU) to catch *unseen* photos of the same child | Recognise a child who is not in your vault |
 | Save a full-page screenshot, the found image, and metadata for every finding | Report or file takedowns automatically |
@@ -54,11 +55,13 @@ you remain the decision maker.
   `./data/` on this machine. The `data/` folder is git-ignored.
 - The backend binds to `127.0.0.1` only: nothing on your network, let alone the internet, can open
   the app.
-- The only outbound network requests are (a) the public pages you asked it to scan, (b) the search
-  engines in **Find online** — and those only after you switch "Send the chosen photo to the search
-  engines" on, because reverse image search cannot work any other way — and (c) a one-time download
-  of the InsightFace `buffalo_s` model (~280 MB) into `~/.insightface/models` on first face use.
-  After that, face matching works offline.
+- **Your child's photo never leaves the machine.** There is no upload path in the code — no
+  reverse-image search, no extension endpoint, no cloud backup. The only outbound requests are
+  (a) the public pages you asked it to scan and (b) a text search for the words you typed
+  (DuckDuckGo's HTML endpoint, or your own local SearXNG). Words leave; pictures do not.
+- **No login, no session.** KidGuard never signs in, never stores cookies and never accepts a
+  session file. What a logged-out visitor cannot see, it reports as a partial scan instead of
+  pretending otherwise.
 - Imported photos have their EXIF/GPS metadata stripped on import.
 - No analytics, no telemetry, no crash reporting.
 
@@ -96,106 +99,88 @@ roughly 1.5 GB of disk space; every later start takes a couple of seconds.
 
 `start.sh` opens <http://127.0.0.1:8000> for you. If not, open it manually.
 
-**Step 4 — add a photo and let it look**
+**Step 4 — add a photo and press Scan**
 
-1. Drag a photo of your child onto the front page. It stays on this computer while you compare
-   what was found, and is deleted the moment you press **Finish session**.
-2. Press **Scan the internet**. The first time, answer the one-time question about showing the
-   photo to the image search engines (or say no to only re-check sites you saved yourself).
-3. Read **What was found**: who posted it, where, the side-by-side comparison, and the confidence
+1. Drag photos of your child into **Step 1** on the front page (or **Choose a file**, or paste
+   with `Ctrl+V`). They are indexed on this computer: a pHash, a PDQ hash and, when a face is
+   found, a 512-d facial embedding. Nothing is uploaded.
+2. Optionally type a few **words that might appear with them** — a school name, a club tag, a
+   neighbourhood. Only those words are ever sent to a search engine, and the panel shows exactly
+   which searches the scan will send before you press anything.
+3. Press **Scan now** in **Step 2**.
+4. Read **What was found**: who posted it, where, the side-by-side comparison, and the confidence
    score. Mark each finding *verified leak* or *false positive*.
 
-Nothing else is required. Everything voluntary lives under **More options**: sites to check again,
-an optional long-term photo vault, the hands-on scan controls, and the engine self-test. Press
+Nothing else is required. Everything voluntary lives under **More options**: the list of sites to
+check, saved pages, the hands-on scan controls, accuracy packs, and the engine self-test. Press
 **Run engine self-test** there if you want to prove the pHash and facial engines work on your
 machine first — it uses generated images, so nothing leaves the computer.
 
 ## 4. Using the app
 
-**The front page is the whole workflow.** One photo in, one button, findings out.
+**The front page is the whole workflow: two steps, no account.**
 
 ```
-Add a photo  →  Scan the internet  →  What was found
+Step 1  add a photo   →   Step 2  scan the public web   →   What was found
 ```
 
-1. **Add a photo of your child.** Drag one in or pick it from disk. It is written to a temporary
-   session folder, never to the vault, and it stays there while you check the findings — you need
-   your own picture next to the suspect one. Press **Finish session** when you are done and it is
-   deleted; nothing is kept but the evidence for what was found.
-2. **Press *Scan the internet*.** That is the only button you need. KidGuard asks the image search
-   engines where the photo appears (Google Lens and Yandex), opens what they return, adds the sites
-   you saved under *More options → Saved sites*, and compares every picture it finds with yours —
-   on this computer, with the local matcher.
-   What it looks at is the list under *More options → Sites & settings*: Instagram, TikTok,
-   Facebook, Pinterest, Meta (Threads), WhatsApp, Reddit, X, YouTube and the open Internet, all
-   switched on to begin with, plus any site you add there. Switch one off and it is left alone.
-   Each new search starts from a blank list: the previous search's *pending* findings are cleared
-   so its results never clutter the new ones, and verified leaks and false positives are kept
-   because you already made a decision on those.
-3. **Read *What was found*.** Each finding shows who posted it, where, a side-by-side comparison
-   and a confidence score. Mark it *verified leak*, *false positive*, or leave it pending. The
-   counter row above the list has a **Show the sites** button: it opens the full list of every site
-   the scan opened, ticked off one by one, with how many photos it held, how many findings it
-   produced, and whether it blocked the scan. Nothing is hidden behind a summary count.
+1. **Add a photo of your child.** Drag it onto the drop zone, choose a file, or paste it. It is
+   copied into `data/vault/` and indexed there — this is the reference every scan compares against,
+   so it stays available next week when you scan again. The badge on the card says it plainly:
+   *100% local storage: photos never leave your device.*
+2. **Optionally type the words that might appear with them.** A school, a club, a public handle.
+   KidGuard shows *the searches this scan sends* — one per platform, plus a plain web search — and
+   repeats that only words are sent. Leave the field empty and the scan only opens the pages you
+   saved.
+3. **Press *Scan now*.** KidGuard opens, as an anonymous visitor: the platform front pages, the
+   pages you saved under *More options → Saved sites*, the link you pasted, and whatever the word
+   search returned. Every picture it finds is compared against your vault on this computer. The
+   progress bar names the page it is reading; **Stop** ends the run cleanly.
+4. **Read *What was found*.** Each finding shows who posted it, where, a side-by-side comparison
+   and a confidence score. Mark it *verified leak*, *false positive*, or leave it pending.
 
-The first time you press the button, KidGuard asks one question: may it show the photo to the image
-search engines? They can only answer if they have the picture. Say no and KidGuard still checks the
-sites you saved yourself, and says so instead of pretending it searched the whole internet. You can
-change the answer later under *More options → Watchlist scan*.
+Each new scan starts from a blank list: the previous scan's *pending* findings are cleared so its
+results never clutter the new ones, and verified leaks and false positives are kept because you
+already made a decision on those.
 
 The same picture reachable at two different links is two findings — each link is a place the photo
 can be reported. The exact same link on the same page from the same author is stored once, however
 often the page repeats it or however many times you re-scan.
 
-Findings are unaffected by the deletion of your upload: each one keeps its own copy of the reference
-photo, the found image and the full-page screenshot in `data/evidence/`. That copy is the proof and
-is what the export bundle ships.
+Findings keep their own copy of the reference photo, the found image and the full-page screenshot
+in `data/evidence/`. That copy is the proof and is what the export bundle ships.
 
 **Everything else lives under *More options*** — nothing there is required for the flow above:
 
 - **Saved sites** — public pages to check again on every scan: a daycare gallery, a club page, a
   public profile, a blog. Pasted links are recognised as Facebook / Instagram / TikTok / X / Reddit /
   Pinterest / YouTube and labelled with that platform. Each row reports its last scan:
-  `Last scan OK`, `Partial scan – login notice`, `Login wall – partial scan`, `Opened, no images`,
-  `Could not open page`, or `Not scanned yet`.
-- **Saved photos** — an optional long-term vault of reference photos. Use it if you want a fixed set
-  of photos that every scan compares against; the front page does not need it. Each photo stores a
-  64-bit pHash and, when a face is detected, 512-d facial embeddings. The magnifier opens the manual
-  reverse-image-search helper (Google Lens / Yandex / Bing / TinEye / DuckDuckGo in *your* browser,
-  no upload by KidGuard).
+  `Last scan read the page`, `Partial scan – not everything was read`, `Login wall – nothing public
+  was read`, `Opened, no images`, `Could not open page`, or `Not scanned yet`.
+- **Saved photos** — the same vault the front page writes to, with room to import a whole folder.
+  Each photo stores a 64-bit pHash, a PDQ hash and, when a face is detected, 512-d facial
+  embeddings. Removing a photo removes the findings that depended on it.
+- **Sites & settings** — the roster of every place a scan can look, all switched on to begin with,
+  plus any site you add. Switch one off and it is left alone. **Restore the default list** brings
+  the built-ins back.
 - **Watchlist scan** — the older, hands-on controls: scan every saved site, check one pasted link,
-  check what an anonymous visitor can reach on a platform, compare one pasted image address, reuse
-  your own login kept on this computer, tune match sensitivity, install accuracy packs, look at
-  source health, and run the engine self-test.
-- **Find online** — the discovery flow with the engine list exposed, if you want to pick engines or
-  seed sites by hand.
+  check what an anonymous visitor can reach on a platform, compare one pasted image address, tune
+  match sensitivity, install accuracy packs, look at source health, and run the engine self-test.
 - **All findings** — the same verification table, on its own page.
 
-**Photo vault (More options → Saved photos)** — optional long-term reference photos of your child. Each photo stores a 64-bit pHash and,
-when a face is detected, 512-d facial embeddings. A card shows how many faces were indexed.
-The magnifier button opens the manual reverse-image-search helper: it opens Google Lens / Yandex /
-Bing / TinEye / DuckDuckGo in *your* browser and you drag the photo in yourself — KidGuard never
-uploads anything on that path. Use it when you want to look with your own accounts; use **Find
-online** when you want KidGuard to do the searching and collect the evidence. The trash button
-removes the photo and any findings that depended on it.
-
-**Watchlist (More options → Saved sites)** — public pages to check: a daycare gallery, a sports club page, a public
-profile, a blog. Pasted links are recognised as Facebook / Instagram / TikTok / X / Reddit /
-Pinterest / YouTube and labelled with that platform. Each row shows the last scan status:
-`Last scan OK`, `Partial scan – login notice`, `Login wall – partial scan`,
-`Opened, no images`, `Could not open page`, or `Not scanned yet`. Pause an entry with the switch,
-or run just that page with **Scan now**.
+**Watchlist (More options → Saved sites)** — public pages to check: a daycare gallery, a sports
+club page, a public profile, a blog. Pause an entry with the switch, or run just that page with
+**Scan now**.
 
 **Scan (More options → Watchlist scan)** —
 
 - **Run Scan Now** scans every active watchlist entry.
 - **Check a link right now** scans a single pasted URL without adding it to the watchlist.
-- **Check access before you scan** shows what an anonymous visitor can reach on a platform (which
-  public view, how many images, whether a login wall hid the rest) without saving any photo.
+- **Check access before you scan** (`POST /api/platforms/probe`, see [§10](#10-api-reference)) reports
+  what an anonymous visitor can reach on a platform — which public view, how many images, whether a
+  login wall hid the rest — without saving any photo.
 - **Check one image you already found** compares a single pasted image address against your vault —
   the fallback for feeds only you can see.
-- **Your own login, kept on this computer** optionally reuses a local sign-in (or a linked
-  `cookies.txt`) so logged-out walls stop hiding public photos.
 - The activity log streams progress live: pages opened, images checked, matches, rejected
   look-alikes and login walls.
 - **Match sensitivity** sliders (saved automatically) tune the facial and edited-photo thresholds.
@@ -253,8 +238,8 @@ A browser only sees the first screen of a profile, so a scan first **walks the p
 | Pinterest board, 364 pins | 120 images, first screen only | **300 pins per scan**, full-size originals; next scan continues at 301 |
 | TikTok profile | ~70 cover images | every cover in the profile, with the post URL for each |
 | Reddit user/subreddit | one page of posts | paginated `.json` listing, 100 posts per request |
-| Instagram profile | 5–22 images from the embed stub | the profile's posts, **with your own session** |
-| Facebook page | 2 photos from the plugin | the photo grid (80–200 pictures); the whole timeline and albums **with your own session** |
+| Instagram profile | 5–22 images from the embed stub | a login wall — KidGuard reports it instead of guessing |
+| Facebook page | 2 photos from the plugin | the photo grid (80–200 pictures), still as an anonymous visitor |
 
 Two things about Facebook are worth knowing before you judge a result.
 
@@ -266,36 +251,31 @@ and closes the dialog. The same profile URL went from 11 pictures checked to 84�
 Facebook also **clamps an IP address** after a burst of page loads, and then serves a login page
 instead of the grid. When that happens the scan no longer reports "0 matches" as if the profile
 were clean: it says `Facebook showed only 3 picture(s), so this was not a real look at the profile`,
-and the findings page keeps that sentence in view. Wait a few minutes and scan again, or turn on
-`Use my own browser session`.
+and the findings page keeps that sentence in view. Wait a few minutes and scan again.
 
 Each source keeps a cursor: a scan that stops at post 300 continues at 301 next time, and once a
 feed is exhausted the next scan starts again from the newest post, so new uploads are never missed.
 Every scan reports how far it went — `120 images checked from 300 posts of ~364 walked` — and when a
 platform refuses visitors it says so instead of reporting an empty feed.
 
-Four more things make this work in practice:
+Five more things make this work in practice:
 
 1. **Check access first.** The Scan tab has *Check access before you scan*: it opens the URL with
    the platform's plan and reports, without downloading photos, how many images an anonymous
    visitor can actually reach and whether a login wall got in the way.
-2. **Public first; a login is optional.** The default is exactly what a stranger sees: no account,
-   no cookies, nothing to configure. Instagram and X render little for strangers, and friends-only
-   Facebook timelines render nothing — only then is *a login you already have* useful. Sign in once in
-   a local Chromium window (`data/browser_profile/`, never uploaded) or link a Netscape `cookies.txt`
-   exported from your own browser, then flip *Also use my saved session*. A **Reset session** button
-   sits next to the scan controls and on the session panel: one click (twice, to be sure) deletes the
-   saved profile and cookie copy and puts scans back on public content.
-3. **Manual image check.** For feeds no browser can reach without your account (private groups,
+2. **Public only, and honest about it.** KidGuard is exactly what a stranger sees: no account, no
+   cookies, nothing to configure, and no way to add a login. Instagram and X render little for
+   strangers, and friends-only Facebook timelines render nothing — those pages are reported as a
+   partial scan (`Login wall encountered - partial scan`), never as "nothing found".
+3. **Manual image check.** For pages only a signed-in visitor can see (private groups,
    friends-only posts), open the post in your normal browser, copy the image address, paste it into
    *Check one image you already found* — KidGuard downloads that single image, runs the same pHash
    and face comparison, and files the finding with the page URL you supply.
 
 4. **The walk is polite and open source.** Feed walking uses `yt-dlp` (TikTok, Pinterest) and
    `gallery-dl` (Instagram, Facebook), both local, both with a configurable pause between requests
-   (`Posts per source` and the page delay in *Scan settings*). Nothing is uploaded: the engines only
-   fetch public pages, and when your own session is used its cookies are copied to
-   `data/session/cookies.txt` (mode 0600, git-ignored) for those local tools.
+   (`Posts per source` and the page delay in *Scan settings*). Nothing is uploaded, and no cookie
+   file is ever created: the walkers run as an anonymous visitor.
 
 5. **The adapters learn.** Every scan records which entry point (public page, plugin, embed, JSON…)
    actually returned images for that platform, and the next scan tries those first. A source that
@@ -316,45 +296,31 @@ activity log keeps only the real error markers (`invalid`, `suspicious`, `not fo
 | Public TikTok profile | works — covers and profile media are in the page payload |
 | Public Facebook page/post | works via the plugin; some pages still hide the timeline |
 | Public Instagram post | works via the embed view |
-| Instagram profile grid | anonymous: stub only → whole-feed walk with your own session |
+| Instagram profile grid | stub only → reported as a login wall |
 | Pinterest board | works — whole board walked, 300 pins per scan by default |
-| Friends-only / private pages | blocked → use own session or the manual image check |
+| Friends-only / private pages | blocked → use the manual image check |
 
 ---
 
-## 5b. Reading pages a headless browser cannot reach
+## 5b. What KidGuard cannot read (and why that is on purpose)
 
-Facebook and Instagram serve a login stub to any automated visitor. Rather than
-signing the scanner into your account — which risks your account and is against
-their terms — KidGuard offers three honest alternatives, all of which keep the
-photos on your machine.
+Facebook and Instagram serve a login stub to any automated visitor. Signing the scanner into your
+account would put your account at risk and breaks their terms, so KidGuard does not do it — and it
+does not offer a session, a cookie file, or a browser extension either. Three honest routes remain,
+and all of them keep the photos on your machine:
 
 | Route | What it does | What it cannot do |
 | --- | --- | --- |
-| **Your own browser** (extension) | Reads the page you are already looking at in your signed-in session and posts the pictures to `127.0.0.1` | Nothing is fetched in the background; you choose the page |
+| **Words, not photos** (built into the scan) | Searches your own keywords (school, club tag, public handle) and queues the pages that come back | It never uploads a photo to a search engine |
 | **Saved page** (`.html`, `.mhtml`, `.zip`) | Scores a page you saved with Ctrl+S, without any network request at all | Only what your browser saved |
-| **Words, not photos** (text pivot) | Searches your own keywords (school, club tag, public handle) and queues the results as sites to check | It never uploads a photo to a search engine |
+| **Paste an image address** (Watchlist scan) | Downloads that one public image and runs the same pHash and face comparison | Only the picture you point it at |
 
-Each capture is recorded with the route it came through (`capture_tier`:
-`browser_capture`, `archive_import`, or `public` for automated scans), so a
-finding never claims more than it did. The coverage report inside every evidence
-bundle repeats it.
+A scan that hits a wall says so in plain words — `Login wall encountered - partial scan` — and the
+coverage report inside every evidence bundle repeats it, so a finding never claims more than it did.
 
-**Setting up the extension (once).** Open *More options → My browser & auto-watch*.
-Copy the local token, then load the folder `extension/` in your browser
-(`chrome://extensions` → *Developer mode* → *Load unpacked*; Firefox uses
-`about:debugging` → *Load Temporary Add-on*). Paste the token into the popup.
-The extension can only talk to `127.0.0.1`, and the server refuses captures from
-any other machine.
-
-The **bookmarklet** in the same folder does the same job without an install: drag
-it to your bookmarks bar, open a page, click it. It can only read pictures the
-page's own origin lets it read, so the extension is the reliable option.
-
-**Checking on a schedule.** *My browser & auto-watch* also has an automatic mode:
-KidGuard re-runs the saved-site scan and the word search every few hours. It
-never runs while you are already scanning, and the last run and its outcome are
-shown for each job.
+**Checking on a schedule.** *Sites & settings* has an automatic mode: KidGuard re-runs the saved-site
+scan and the word search every few hours. It never runs while you are already scanning, and the last
+run and its outcome are shown for each job.
 
 ## 6. How matching works
 
@@ -473,7 +439,7 @@ thing that decides what a search touches:
 | --- | --- |
 | Switch | Whether the site is checked. Everything starts switched on. |
 | Name + address | The platform or page, with the public front page it opens. |
-| Status | `Connected` — the last search read photos there; `Login wall` — the public view was blocked (your own session can read more); `Not checked yet` — run a search to test it; `Could not open` — the page did not load; `Needs your permission` — the Internet row sends the photo to Google Lens and Yandex, which stays off until you allow it in the search step. |
+| Status | `Connected` — the last search read photos there; `Login wall` — the public view was blocked (KidGuard never signs in); `Not checked yet` — run a search to test it; `Could not open` — the page did not load; `Ready` — the open Internet row, searched by words and by saved links only. |
 | Selected / Off | Same as the switch, readable at a glance. |
 
 - **Add a site** you found yourself — a daycare gallery, a sports club page, a blog post. It is
@@ -527,12 +493,12 @@ Social sites change their markup several times a year. KidGuard is built for tha
   tiers that keep coming back empty move behind their alternatives.
 - **Source health** — the Scan tab lists each platform with pages scanned, images checked and last
   contact. Two empty scans in a row are flagged: “layout may have changed — paste an image link, or
-  enable your own session”. Login walls are reported separately.
+  enable a login”. Login walls are reported separately.
 - **Opt-in live probe** — `pytest -m live` visits one real public page per platform from your
   machine and fails if a source stopped returning images, which is your early warning after a
   platform update. It is excluded from the default test run because it needs the internet.
-- **Three ways to reach any photo** — public page plan, your own local session, and the manual
-  “paste an image link” check. If one path breaks, the others still work that day.
+- **Two ways to reach any photo** — the public page plan and the manual “paste an image link”
+  check. If one path breaks, the other still works that day.
 
 ## 7. Evidence files and the export bundle
 
@@ -575,8 +541,8 @@ KIDGUARD-MATCH-000007/
     ├── scoring_metadata.json  # the score and what it means: tier, runner-up, margin, vault
     │                          # size, comparisons, model provenance, gated faces with reasons,
     │                          # and the thresholds + quality gates that were in force
-    ├── coverage_report.json   # how much of the page was read: capture mode (automated vs your
-    │                          # own browser), exact counters, expired URLs, warnings
+    ├── coverage_report.json   # how much of the page was read: capture mode (automated page,
+    │                          # saved page, or pasted image), counters, expired URLs, warnings
     └── report.txt             # human-readable log for a platform report or police complaint
 ```
 
@@ -606,8 +572,8 @@ Back up `data/` and you have backed up everything.
 
 ## 8. Settings you can change
 
-Stored in the local database and edited in the Scan tab (thresholds) or *My browser &
-auto-watch* (schedule and keywords):
+Stored in the local database and edited in the Scan tab (thresholds) or *Sites & settings*
+(schedule and keywords):
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -622,8 +588,6 @@ auto-watch* (schedule and keywords):
 | `max_faces_per_page` | `400` | Cap on the CPU-heavy face step per page. Photos after the cap on that page are compared by hash only, and the scan log says so. |
 | `scroll_steps` | `8` | Controlled scrolls to trigger lazy-loaded images. |
 | `page_delay_min` / `page_delay_max` | `1.0` / `2.0` | Polite random delay between pages (seconds). |
-| `use_own_session` | `false` | Reuse your local browser session / linked cookies when scanning. |
-| `allow_photo_upload_for_search` | `false` | Let **Find online** send the chosen photo to Google Lens / Yandex. Off = no upload, site expansion only. |
 | `discovery_max_pages` | `40` | Most sources one search may open (1–200). |
 | `discovery_max_candidates` | `400` | Most URLs one engine may return (20–2000), before de-duplication and the page cap. |
 | `high_review_threshold` | `0.60` | Score at or above which a facial finding becomes a **Strong lead** (below it, **Borderline**). |
@@ -690,7 +654,6 @@ the dashboard shows a **Download browser** button instead of failing at scan tim
 | `POST` | `/api/vault/import-folder` | Import a local folder path. |
 | `DELETE` | `/api/vault/{id}` | Remove a photo and dependent findings. |
 | `GET` | `/api/vault/{id}/image?variant=thumb\|full` | Serve a vault image. |
-| `GET` | `/api/vault/{id}/reverse-search` | Engine links for manual reverse-image search. |
 | `GET` | `/api/sites` | The site roster with per-row status (`sites`, `selected`, `consent`). |
 | `POST` | `/api/sites` | Add a site (`name`, `url`) — 400 on a bad address. |
 | `PATCH` / `DELETE` | `/api/sites/{id}` | Switch a site on/off; deleting a default row switches it off, an added row is removed. |
@@ -703,17 +666,10 @@ the dashboard shows a **Download browser** button instead of failing at scan tim
 | `POST` | `/api/scans/stop` | Request a graceful stop. |
 | `GET` | `/api/scans/status` | Live progress, counters and log. |
 | `GET` | `/api/scans` | Scan history. |
-| `GET` | `/api/discovery/engines` | Available search engines, their consent state and whether each is ready. |
-| `POST` | `/api/discover` | Start an automatic search (`photo_ids`, `engines`, `seed_urls`) — 409 with a reason when consent or a vault photo is missing. |
-| `GET` | `/api/discover/status` | Live stage, per-engine results and log for the automatic search. |
-| `POST` | `/api/discover/stop` | Stop after the current page. |
-| `GET` | `/api/quick` | Front-page state: session uploads, consent flag, engine list, live search snapshot. |
-| `POST` | `/api/quick/photos` | Multipart photo upload used for the session, never saved to the vault. |
-| `DELETE` | `/api/quick/photos` | Delete the session uploads now (findings keep their own copies). |
-| `POST` | `/api/quick/consent` | `{"allow": true\|false}` — may KidGuard show the photo to the image search engines. |
-| `POST` | `/api/quick/scan` | The one-button search; the upload is kept so it can be compared. |
-| `POST` | `/api/quick/stop` | Stop the running search. |
-| `POST` | `/api/quick/finish` | End the session: delete the uploads, clear the report (409 while a search runs). |
+| `POST` | `/api/scan/all` | The front-page search: saved sites + the word search + saved pages, in one run. |
+| `GET` | `/api/scan/all/status` | Live state of that search (`idle` when nothing runs). |
+| `POST` | `/api/scan/all/stop` | Stop it after the current page. |
+| `GET` / `POST` | `/api/scan/all/keywords` | Read or set the words used for the text search. |
 | `GET` | `/api/matches?status=…` | Findings (`all`, `pending`, `verified`, `false_positive`). |
 | `GET` / `PATCH` / `DELETE` | `/api/matches/{id}` | Read, review (`{"status": …}`) or delete a finding. |
 | `GET` | `/api/matches/{id}/evidence?kind=reference\|matched\|screenshot\|bundle` | Evidence files; `bundle` requires `verified` (409 otherwise). |
@@ -726,17 +682,11 @@ the dashboard shows a **Download browser** button instead of failing at scan tim
 | `POST` | `/api/models/{key}/install` | Download + checksum-verify a pack, then re-index the vault. |
 | `DELETE` | `/api/models/{key}` | Remove a pack from this computer. |
 | `GET` | `/api/sources` | Per-platform coverage health (images returned, empty scans, walls). |
-| `GET` | `/api/platforms` | Supported platforms, coverage notes, session status. |
+| `GET` | `/api/platforms` | Supported platforms, coverage notes and what a visitor can see. |
 | `POST` | `/api/platforms/probe` | `{"url": …}` → what an anonymous visitor can reach (no photos stored). |
 | `POST` | `/api/scans/image` | `{"url", "page_url"?, "label"?}` → check a single pasted image URL. |
-| `GET` | `/api/session` | Local browser-session status. |
-| `POST` | `/api/session/login` | Open a local window for you to sign in (needs a desktop). |
-| `PUT` | `/api/session/cookies` | `{"path"}` link a Netscape `cookies.txt` export. |
-| `DELETE` | `/api/session` | Forget the saved profile + cookies link. |
-| `GET` | `/api/ingest` | Local capture status: token, extension folder, limits (localhost only). |
-| `POST` | `/api/ingest/browser-capture` | The extension/bookmarklet posts the page it read (`url`, `images[]` as data URLs, optional screenshot + HTML). Needs `Authorization: Bearer <local token>`. |
-| `POST` | `/api/ingest/archive` | Score a saved page: multipart `file` (`.html`, `.mhtml`, `.zip`) + `label`/`platform`. No network access. |
-| `GET` | `/api/ingest/bookmarklet.js` | Serves the bookmarklet source. |
+| `POST` | `/api/vault/faces/rebuild` | Re-read every vault photo with the current face engine. |
+| `POST` | `/api/browser/install` | Download the Chromium build Playwright uses (the dashboard's **Download browser** button). |
 | `GET` / `POST` | `/api/text-pivot` | List the text-search engines / search your keywords and queue the results as saved sites. |
 | `GET` | `/api/scheduler` | Schedule state: enabled, interval, last run and outcome per job. |
 | `POST` | `/api/scheduler/run` | Run the due jobs now. |
@@ -749,14 +699,13 @@ kidguard-local/
 │   ├── main.py             # FastAPI app, endpoints, scan manager, SPA serving
 │   ├── database.py         # SQLite schema + CRUD
 │   ├── vision_engine.py    # pHash, InsightFace embeddings, matching rules
-│   ├── discovery.py        # Find online: reverse-image + expansion engines, background job
-│   ├── session.py          # One-button flow: uploads kept until the parent finishes the session
+│   ├── discovery.py        # Text-only page discovery: keyword fan-out + site expansion
+│   ├── scan_all.py         # The front-page search: saved sites + words + saved pages, one job
 │   ├── scanner.py          # Playwright scanner, image fetch, evidence capture
 │   ├── platforms.py        # Per-platform scan plans (Facebook/Instagram/TikTok/…)
 │   ├── deepwalk.py         # Whole-feed walking via yt-dlp / gallery-dl / public .json
 │   ├── sources.py          # The site roster: defaults, add/clear, per-row status
-│   ├── browser.py          # Browser launch (Camoufox when installed, else Chromium), sessions
-│   ├── ingest.py           # Your own browser + saved pages: token, decoding, scoring
+│   ├── browser.py          # Browser launch (Camoufox when installed, else Chromium), anonymous
 │   ├── text_pivot.py       # Keyword discovery (DuckDuckGo / local SearXNG), never image upload
 │   ├── scheduler.py        # Recurring scans and word searches, state in SQLite
 │   ├── probe.py            # "Check public access" probes
@@ -770,11 +719,10 @@ kidguard-local/
 │   └── src/
 │       ├── App.jsx
 │       ├── api.js
-│       └── components/     # VaultManager, DiscoverPanel, WatchlistManager, ScanRunner,
-│                           # AccessPanel, MatchReviewTable, LocalCapture, ui
-├── extension/              # MV3 capture extension + bookmarklet (load unpacked, token only)
+│       └── components/     # HomeScan, GlobalIntake, VaultManager, WatchlistManager,
+│                           # ScanRunner, SitesManager, MatchReviewTable, ui
 ├── scripts/                # eval_copy_recall.py, eval_face_calibration.py
-├── data/                   # git-ignored: vault, evidence, database, browser_profile, session
+├── data/                   # git-ignored: vault, evidence, database, models, scratch
 ├── start.sh / start.bat    # one-command launchers
 └── README.md
 ```
@@ -790,9 +738,7 @@ kidguard-local/
 | Scan says `Login wall encountered – partial scan` | Expected on many social platforms. KidGuard closes cookie/login overlays, captures what is publicly visible and tells you the scan was partial. |
 | `browser was not found` / Playwright error | Press **Download browser** in the dashboard, or run `PLAYWRIGHT_BROWSERS_PATH="$PWD/.playwright-browsers" .venv/bin/playwright install chromium` (Windows: set the same variable, then `.venv\Scripts\playwright install chromium`). |
 | Dashboard shows a "build missing" message | Run `cd frontend && npm install && npm run build`. |
-| The extension says `401` | The token in the popup does not match this install. Copy it again from *My browser & auto-watch*; it lives in `data/ingest_token`. |
-| The extension says it cannot reach KidGuard | The server must be running on `127.0.0.1:8000` (or set another address in the popup). Nothing leaves the machine either way. |
-| A capture found nothing but the page clearly shows the photo | Some CDNs refuse cross-origin reads. Save the page (Ctrl+S → *Webpage, complete*) and import it instead; the saved copy is scored locally. |
+| A page clearly shows the photo but the scan found nothing | The page may load images only for signed-in visitors. Save the page (Ctrl+S → *Webpage, complete*) and score the saved file, or paste the direct image address into *Check one image you already found*. |
 | Photos of a *different* child match | Raise the facial threshold (0.60–0.70) and mark such findings as **False positive** so they are skipped in future scans. |
 | My child appears in a photo but nothing was found | Add more reference photos (different angles/ages), lower the facial threshold slightly, or scan the direct image/page URL. |
 | Want anti-detect browsing (optional) | `pip install camoufox && python -m camoufox fetch`, then choose *Browser engine: Camoufox* in Settings. KidGuard detects it and falls back to Playwright Chromium when it is absent, with the same result shape. |
@@ -810,7 +756,7 @@ Logs from `start.sh` are printed in the terminal; the backend also logs to it (`
   proxy pairs. Run `scripts/eval_face_calibration.py` with your own labelled photos before treating
   any number here as a measurement of your child.
 - **No CAPTCHA solving, ever.** If a site challenges an automated visitor, the scan records
-  `blocked_auth` and stops. Use the browser capture route instead of trying to defeat it.
+  `blocked` and stops. Use a saved page or a pasted image address instead of trying to defeat it.
 - **Public pages only.** KidGuard visits pages as an anonymous visitor. Do not use it to access
   private data, and respect the terms of service of the sites you scan. Keep the scan delays
   polite; aggressive scanning can get your IP blocked.
@@ -819,7 +765,7 @@ Logs from `start.sh` are printed in the terminal; the backend also logs to it (`
   it cannot see a closed Facebook group, a private Instagram account, a Discord server, a WhatsApp
   group, a page behind a login, or a photo that was never public. KidGuard says which engine
   proposed a page and reports empty or blocked answers instead of pretending the web is clean.
-  Hidden places need a different approach (a watchlist entry, your own session, or a human report);
+  Hidden places need a different approach (a saved site, a saved page, or a human report);
   no local tool can enumerate them.
 - **Search engines rate-limit, captcha and change markup.** A blocked engine is reported as
   *Blocked by the provider* in the activity log. Wait, retry later, or run that engine from the
@@ -828,12 +774,11 @@ Logs from `start.sh` are printed in the terminal; the backend also logs to it (`
 - **Social platforms change their walls.** Facebook, Instagram and TikTok decide what a logged-out
   visitor sees, and they change that without notice. KidGuard tries the public plugin/embed views
   first and reports honestly when a wall hid content; a scan that finds nothing there is not proof
-  that nothing exists. Use the access check, your own session, or the manual image check instead of
-  assuming a clean result.
-- **Own session = your responsibility.** If you link cookies or sign in locally, KidGuard browses
-  public pages as *you*. Only point it at pages you may legitimately view, and remember the session
-  file in `data/browser_profile/` grants access to your account — delete it with **Forget session**
-  when you are done.
+  that nothing exists. Use the access check or the manual image check instead of assuming a clean
+  result.
+- **No logins, by design.** KidGuard never signs in and stores no cookies, so anything a
+  logged-out visitor cannot see is out of reach. That is a deliberate limit: it keeps your accounts
+  safe and keeps the tool on the right side of every platform's terms.
 - **CPU cost.** Face analysis is the slow part: roughly 0.1–0.5 s per image on a modern laptop.
   Use `max_faces_per_page` and `max_images_per_page` to keep runs short.
 - **Accuracy is probabilistic.** Resized/cropped/filtered copies are the sweet spot. Screenshots

@@ -13,6 +13,7 @@ import discovery
 import paths
 import pytest
 import scanner
+import text_pivot
 
 pytest.importorskip("playwright.sync_api")
 
@@ -73,69 +74,28 @@ def gallery_site(tmp_path, face_a):
 
 
 # --------------------------------------------------------------------------- #
-# Parsing (no network, no browser)
+# The engine set: text only
 # --------------------------------------------------------------------------- #
-RESULT_PAGE = """
-<html><head><title>Find image source</title></head><body>
-  <a href="https://www.google.com/url?q=https://blog.example.org/2024/sports-day&amp;sa=U">match</a>
-  <a href="https://www.google.com/policies/privacy/">Privacy</a>
-  <a href="https://www.google.com/preferences">Settings</a>
-  <a href="https://cdn.example.org/cache/photo_a.jpg?w=640">thumb</a>
-  <a href="https://school.example.org/kindergarten-gallery/">gallery</a>
-  <div style="background:url('https://img.example.net/x/photo_b_n.jpg')"></div>
-  <a href="/advanced_search">Advanced</a>
-  <a href="javascript:void(0)">js</a>
-</body></html>
-"""
+def test_nothing_in_the_engine_set_uploads_a_photo():
+    catalogue = discovery.catalogue()
+    assert [engine["key"] for engine in catalogue] == ["expand"]
+    assert all(engine["uploads_photo"] is False for engine in catalogue)
+    assert all(engine["ready"] is True for engine in catalogue)
+    assert not hasattr(discovery, "harvest"), "the reverse-image parsers are gone"
 
 
-def test_harvest_unwraps_redirects_and_drops_provider_chrome():
-    pages, images = discovery.harvest(RESULT_PAGE, "lens", limit=50)
+def test_keyword_fan_out_is_one_query_per_platform(monkeypatch):
+    queries = text_pivot.platform_queries("Riverdale Primary, soccer", limit=20)
 
-    assert "https://blog.example.org/2024/sports-day" in pages
-    assert "https://school.example.org/kindergarten-gallery/" in pages
-    assert all("google." not in url for url in pages + images)
-    assert all("/policies" not in url and "/preferences" not in url for url in pages)
-    assert "https://cdn.example.org/cache/photo_a.jpg?w=640" in images
-
-
-def test_harvest_respects_the_limit():
-    html = "".join(
-        f'<a href="https://site{i}.example.org/album">a</a>' for i in range(40)
-    )
-    pages, _ = discovery.harvest(html, "lens", limit=7)
-    assert len(pages) == 7
+    assert queries[0] == "Riverdale Primary"
+    assert "Riverdale Primary site:facebook.com" in queries
+    assert "soccer site:instagram.com" in queries
+    assert all("http" not in query for query in queries), "no URL is ever sent"
 
 
-def test_harvest_skips_asset_and_document_links():
-    html = (
-        '<a href="https://example.org/app.js">js</a>'
-        '<a href="https://example.org/report.pdf">pdf</a>'
-        '<a href="https://example.org/album">album</a>'
-    )
-    pages, _ = discovery.harvest(html, "yandex", limit=10)
-    assert pages == ["https://example.org/album"]
-
-
-# --------------------------------------------------------------------------- #
-# Consent gate
-# --------------------------------------------------------------------------- #
-def test_upload_engines_are_disabled_until_the_parent_consents():
-    off = {engine["key"]: engine["ready"] for engine in discovery.catalogue()}
-    assert off == {"lens": False, "yandex": False, "expand": True}
-
-    database.update_settings({"allow_photo_upload_for_search": True})
-    on = {engine["key"]: engine["ready"] for engine in discovery.catalogue()}
-    assert on == {"lens": True, "yandex": True, "expand": True}
-
-
-def test_discovery_refuses_to_upload_without_consent(face_a):
-    from main import _ingest_photo
-
-    _ingest_photo(face_a, "child.jpg")
-    manager = discovery.DiscoveryManager()
-    with pytest.raises(RuntimeError, match="uploaded"):
-        manager.start(discovery.DiscoveryRequest(engines=["lens"]))
+def test_keyword_fan_out_respects_the_limit():
+    queries = text_pivot.platform_queries("a, b, c", limit=4)
+    assert len(queries) == 4
 
 
 def test_discovery_needs_a_vault_photo():
@@ -146,15 +106,14 @@ def test_discovery_needs_a_vault_photo():
         )
 
 
-def test_upload_engines_get_a_real_file(face_a):
-    """`rel_path` is relative to the data folder; the engines must find the photo."""
+def test_discovery_without_a_seed_or_keywords_explains_what_to_do(face_a, monkeypatch):
     from main import _ingest_photo
 
-    photo = _ingest_photo(face_a, "child.jpg")["photo"]
-    resolved = discovery.photo_path(photo)
-    assert resolved == paths.from_rel(photo["rel_path"])
-    assert resolved.exists()
-    assert resolved.parent == paths.vault_dir()
+    _ingest_photo(face_a, "child.jpg")
+    monkeypatch.setattr(discovery.sources_module, "scan_seeds", lambda: [])
+    manager = discovery.DiscoveryManager()
+    with pytest.raises(RuntimeError, match="nothing to check"):
+        manager.start(discovery.DiscoveryRequest(engines=["expand"], seed_urls=[]))
 
 
 # --------------------------------------------------------------------------- #
@@ -318,7 +277,8 @@ def test_engine_errors_never_raise():
     run = discovery.run_engine("nope", object())
     assert run.status == "error"
 
-    skipped = discovery.run_engine("lens", object(), image_path=None)
+    # No seed means nothing to expand; the job must record it, not crash.
+    skipped = discovery.run_engine("expand", object())
     assert skipped.status == "skipped"
 
 
@@ -422,26 +382,29 @@ def test_bulk_export_zips_one_folder_per_finding(client, gallery_site, face_a):
     assert any(name.startswith(f"{prefix}data/screenshot") for name in names)
 
 
-def test_discover_endpoint_explains_the_consent_gate(client, face_a):
-    from main import _ingest_photo
+def test_discover_endpoint_is_gone_so_nothing_can_upload(client):
+    """The route that could send a photo to a provider no longer exists."""
+    assert client.post("/api/discover", json={"engines": ["lens"]}).status_code in {
+        404,
+        405,
+    }
+    assert client.get("/api/discovery/engines").status_code in {404, 405}
 
-    _ingest_photo(face_a, "child.jpg")
-    response = client.post("/api/discover", json={"engines": ["lens"]})
+
+def test_scan_all_endpoint_needs_a_photo_and_a_reason(client):
+    response = client.post("/api/scan/all", json={})
     assert response.status_code == 409
-    assert "uploaded" in response.json()["detail"]
+    assert "photo" in response.json()["detail"].lower()
 
 
-def test_discover_endpoint_requires_a_vault_photo(client):
-    response = client.post("/api/discover", json={"engines": ["expand"]})
-    assert response.status_code == 409
-    assert "reference photo" in response.json()["detail"]
-
-
-def test_engine_catalogue_endpoint(client):
-    body = client.get("/api/discovery/engines").json()
-    keys = [engine["key"] for engine in body["engines"]]
-    assert keys == ["lens", "yandex", "expand"]
-    assert body["allow_photo_upload_for_search"] is False
+def test_scan_all_status_previews_the_queries_it_would_send(client):
+    body = client.put("/api/scan/all/keywords", json={"keywords": "Hilltop Primary"}).json()
+    assert body["keywords"] == "Hilltop Primary"
+    assert "Hilltop Primary site:facebook.com" in body["queries"]
+    status = client.get("/api/scan/all").json()
+    assert status["keywords"] == "Hilltop Primary"
+    assert status["state"] in {"idle", "finished"}
+    assert status["queries"]
 
 
 def test_full_job_reports_honest_counters(gallery_site, face_a):
@@ -476,15 +439,41 @@ def test_full_job_reports_honest_counters(gallery_site, face_a):
     assert matches[0]["scan_id"] == status["scan_id"]
 
 
-def test_status_reports_live_consent():
-    """The UI gates the upload engines on this flag, so it must not go stale."""
+def test_stop_is_reported_as_stopped_not_an_error(monkeypatch, face_a):
+    """Pressing Stop is the parent's decision; the report must not call it a failure."""
+    import time
+
+    from main import _ingest_photo
+
+    _ingest_photo(face_a, "child.jpg")
     manager = discovery.DiscoveryManager()
-    assert manager.snapshot()["allow_photo_upload_for_search"] is False
-    database.update_settings({"allow_photo_upload_for_search": True})
-    try:
-        assert manager.snapshot()["allow_photo_upload_for_search"] is True
-    finally:
-        database.update_settings({"allow_photo_upload_for_search": False})
+
+    def stop_immediately(*_args, **_kwargs):
+        manager._stop.set()
+        raise scanner.ScanStopped
+
+    monkeypatch.setattr(manager, "_discover", stop_immediately)
+    scan_id = manager.start(
+        discovery.DiscoveryRequest(engines=["expand"], seed_urls=["http://127.0.0.1:9/"])
+    )
+    deadline = time.time() + 30
+    while manager.is_running() and time.time() < deadline:
+        time.sleep(0.2)
+    assert not manager.is_running()
+
+    status = manager.snapshot()
+    assert status["state"] == "stopped"
+    assert status["message"] == "Search stopped by you."
+    row = database.get_scan(scan_id)
+    assert row is not None and row["status"] == "stopped"
+
+
+def test_status_reports_progress_in_percent():
+    """The home screen draws one bar, so the snapshot must carry a percentage."""
+    manager = discovery.DiscoveryManager()
+    idle = manager.snapshot()
+    assert idle["percent"] == 0
+    assert "allow_photo_upload_for_search" not in idle
 
 
 def test_scan_record_counts_every_entry_opened(gallery_site, face_a):
@@ -514,3 +503,81 @@ def test_scan_record_counts_every_entry_opened(gallery_site, face_a):
     )
     assert outcome.pages_scanned == 2
     assert runner.pages_visited == 2
+
+
+# --------------------------------------------------------------------------- #
+# The one-button flow: photo in, findings out
+# --------------------------------------------------------------------------- #
+def _wait_for_scan_all(client, timeout: float = 120.0) -> dict:
+    import time
+
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        status = client.get("/api/scan/all").json()
+        if status["state"] not in {"running", "discovering", "scanning"}:
+            return status
+        time.sleep(0.5)
+    raise AssertionError("the one-button scan did not finish in time")
+
+
+def test_scan_all_turns_one_photo_into_reviewable_findings(
+    client, gallery_site, face_a, monkeypatch
+):
+    """Upload, press Scan, read the finding: the whole two-step promise."""
+    import scan_all
+
+    monkeypatch.setattr(scan_all.sources, "scan_seeds", lambda: [])
+    database.update_settings({"page_delay_min": 0, "page_delay_max": 0})
+
+    with face_a.open("rb") as handle:
+        upload = client.post(
+            "/api/vault/upload", files={"files": ("child.jpg", handle, "image/jpeg")}
+        )
+    assert upload.status_code == 200
+
+    started = client.post("/api/scan/all", json={"url": gallery_site + "/"})
+    assert started.status_code == 200, started.text
+
+    status = _wait_for_scan_all(client)
+    assert status["state"] == "finished", status
+    assert status["pages_total"] >= 1
+    assert status["percent"] == 100
+    assert status["matches_found"] >= 1
+
+    matches = client.get("/api/matches").json()["matches"]
+    assert matches
+    finding = matches[0]
+    assert finding["status"] == "pending"
+    assert finding["has_image"] and finding["has_screenshot"]
+    assert finding["page_url"].startswith(gallery_site)
+
+
+def test_scan_all_sends_words_and_never_the_photo(
+    client, gallery_site, face_a, monkeypatch
+):
+    import scan_all
+    import text_pivot
+
+    monkeypatch.setattr(scan_all.sources, "scan_seeds", lambda: [])
+    sent: list[str] = []
+
+    def fake_search(queries, *, settings=None, limit=None):
+        sent.extend(queries)
+        return {"queries": queries, "results": [], "errors": []}
+
+    monkeypatch.setattr(text_pivot, "discover_queries", fake_search)
+    database.update_settings({"page_delay_min": 0, "page_delay_max": 0})
+
+    with face_a.open("rb") as handle:
+        client.post(
+            "/api/vault/upload", files={"files": ("child.jpg", handle, "image/jpeg")}
+        )
+    started = client.post(
+        "/api/scan/all", json={"url": gallery_site + "/", "keywords": "Hilltop Primary"}
+    )
+    assert started.status_code == 200, started.text
+    _wait_for_scan_all(client)
+
+    assert sent, "the keyword search never ran"
+    assert all("http" not in query for query in sent), "a URL or a photo was sent"
+    assert "Hilltop Primary site:facebook.com" in sent

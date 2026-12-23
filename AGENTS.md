@@ -20,8 +20,11 @@ React/Vite/Tailwind dashboard. Nothing may leave the machine: no cloud APIs, no 
   optional DINOv2 visual vectors, and the match decision rules.
 - `backend/models.py` — optional accuracy packs (registry, HTTPS + SHA-256 download, install/remove,
   runtime face-model switch, lazy DINOv2 session).
-- `backend/discovery.py` — **Find online**: engine registry (`lens`, `yandex`, `expand`), consent
-  gate, sitemap/link expansion, and `DiscoveryManager` (one background job: discover → scan).
+- `backend/discovery.py` — **text-only page discovery**: keyword fan-out (DuckDuckGo HTML endpoint or
+  a local SearXNG) plus sitemap/link expansion, and `DiscoveryManager` (one background job:
+  discover → scan). No engine here accepts a photo.
+- `backend/scan_all.py` — the front page's one-button search: saved sites + keyword fan-out + saved
+  pages through `DiscoveryManager`.
 - `backend/scanner.py` — Playwright scan loop: scroll, collect `<img>`, download, match, evidence.
 - `backend/sources.py` — the site roster: default sites, add/clear/restore, per-row status.
 - `backend/scanner.py` — `STUB_PLATFORMS`/`STUB_IMAGE_LIMIT` flag a logged-out Facebook/Instagram
@@ -29,7 +32,8 @@ React/Vite/Tailwind dashboard. Nothing may leave the machine: no cloud APIs, no 
   scan summary, so a clamped IP never reads as a clean profile.
 - `backend/platforms.py` — per-platform scan plans + HTML/JSON image extraction (Facebook,
   Instagram, TikTok, X, Reddit, Pinterest, YouTube, generic web), login-wall signals, account hints.
-- `backend/browser.py` — Chromium launch/context, own-session profile + cookies, media/font routing.
+- `backend/browser.py` — Chromium (or Camoufox) launch/context, anonymous by design: no profile
+  directory, no cookie jar, no session import. Media/font routing for speed.
 - `backend/probe.py` — `POST /api/platforms/probe`: what an anonymous visitor can reach.
 - `backend/evidence.py` — evidence folders, verification locking, reports, **BagIt** bundles
   (`bagit.make_bag`: payload under `data/`, `manifest-sha256.txt`), optional OpenTimestamps
@@ -62,22 +66,14 @@ React/Vite/Tailwind dashboard. Nothing may leave the machine: no cloud APIs, no 
   `POST /api/vault/faces/rebuild` re-reads the vault after a switch. `KIDGUARD_MODELS_DIR` lets
   tests share one download.
 - `backend/self_test.py` — in-app engine self-test (`POST /api/test-pipeline`).
-- `backend/session.py` — **the front page**: session uploads, `state()`, `start_quick_scan()`.
-  Uploads are ephemeral vault rows (`vault_photos.ephemeral = 1`) in `data/session/`.
 - `backend/paths.py` — every filesystem path (honours `KIDGUARD_DATA_DIR`, `KIDGUARD_DB_PATH`).
 - `frontend/src` — `App.jsx` shell + hash routing, `api.js` client, `components/*` per step.
-  `components/LocalCapture.jsx` is the browser-capture / saved-page / text-pivot / scheduler tab.
-- `backend/ingest.py` — captures from the parent's own browser (`POST /api/ingest/browser-capture`,
-  bearer token from `data/ingest_token`, localhost only) and saved pages (`.html`, `.mhtml`, `.zip`,
-  no network). Records `capture_tier` (`browser_capture`, `archive_import`, `public`) and a
-  `coverage_json` blob so a finding never overstates how it was obtained.
+  `components/HomeScan.jsx` is the two-step front page (add a photo → scan the public web).
 - `backend/text_pivot.py` — keyword discovery (DuckDuckGo HTML endpoint or a local SearXNG). Only
   words leave the machine; it never uploads a photo. Results are queued as watchlist rows with
   `discovered_via = "text pivot: <query>"`.
 - `backend/scheduler.py` — daemon thread + `run_once()` over two SQLite-tracked jobs
   (`watchlist`, `text_pivot`); skips while a scan is running, records last status/message per job.
-- `extension/` — MV3 capture extension (`content.js` reads, `background.js` fetches + posts,
-  `popup.*` for token/results) plus `bookmarklet.js` for no-install capture.
 - `scripts/eval_copy_recall.py`, `scripts/eval_face_calibration.py` — offline measurement of the
   copy pipeline and the face threshold. Never ship thresholds changed without running them.
 
@@ -102,76 +98,61 @@ cd frontend && npm install && npm run build   # npm run dev proxies /api -> :800
 .venv/bin/ruff check backend && .venv/bin/ruff format backend
 ```
 
-## Find online (automatic discovery)
+## Page discovery (words, never photos)
 
-Flow: `POST /api/discover` → `DiscoveryManager` (thread) → engines propose pages →
+Flow: `POST /api/scan/all` → `DiscoveryManager` (thread) → discovery proposes pages →
 `Scanner.run(entries)` verifies with the local matcher → findings carry `discovered_via`.
 
-- **Engines are a registry, not code paths.** `ENGINES` in `discovery.py` holds `key`, `label`,
-  `uploads_photo`, `harvest(page, image)` and `ready(settings)`. Adding an engine means adding one
-  entry plus a `harvest` function; `DiscoveryEngine` is what the UI enumerates.
-- **Consent is the product decision.** Reverse image search cannot work without handing the photo
-  to the provider, so `lens`/`yandex` are unusable while
-  `settings["allow_photo_upload_for_search"]` is false (default). The UI *locks* those engines and
-  prunes them from the selection when the switch goes off — keep that behaviour; do not silently
-  fall back to uploading anyway. `expand` never uploads and must stay consent-free.
+- **Nothing about the child leaves the machine.** Discovery is text-only: keywords go to a search
+  engine, links come back, and the local matcher decides what actually matches. There is no
+  reverse-image engine, no consent switch, and no code path that accepts a photo. Do not add one:
+  the whole privacy promise rests on this.
 - **Provider output is hostile.** `_route_filter` aborts media/font/document requests while
   harvesting result pages (results are in the HTML); redirect wrappers are unwrapped
   (`_unwrap`), chrome and asset URLs are dropped, everything is normalised through
   `database.normalize_media_url`, then capped by `discovery_max_candidates`.
 - **Caps:** `discovery_max_pages` (default 40, max 200) bounds the scan; site expansion also caps
-  sitemap children and same-host links. Rate limiting and the Playwright launch are still owned by
+  sitemap children and same-host links. Rate limiting and the Playwright launch are owned by
   `browser.py`/`Scanner` — never add a second browser.
 - **Honest status.** `snapshot()` exposes `stage`, per-engine `status`
-  (`ok`/`empty`/`blocked`/`skipped`/`error`), `pages_done/pages_total` (from `Scanner.pages_visited`,
-  set in `_worker` after the scanner releases it), `matches_found` (new only) and `duplicates`
-  ("already in your list"). Keep the numbers derived from the scanner outcome so they add up.
-- Tests (`tests/test_discovery.py`) cover sitemap expansion, the consent gate, bulk review/export
+  (`ok`/`empty`/`blocked`/`skipped`/`error`), `pages_done/pages_total`, `matches_found` (new only)
+  and `duplicates` ("already in your list"). Keep the numbers derived from the scanner outcome so
+  they add up.
+- Tests (`tests/test_discovery.py`) cover sitemap expansion, the one-button flow, bulk review/export
   and one full job through the real manager + Chromium against a local fixture site.
 
 ## The one-button flow (front page)
 
-`QuickScan.jsx` → `POST /api/quick/photos` → `POST /api/quick/scan` → `session.start_quick_scan`
-→ `DiscoveryManager` → `POST /api/quick/finish` → `session.finish`.
+`HomeScan.jsx` → `POST /api/vault/upload` → `POST /api/scan/all` (`scan_all.start`) →
+`DiscoveryManager` → `GET /api/scan/all` (status) → findings.
 
-- **Uploads survive the search, not the session.** The photo is a real `vault_photos` row flagged
-  `ephemeral` so the matcher can use it unchanged. It is kept after the scan on purpose: the parent
-  needs their own picture next to the suspect one. `session.finish()` (`POST /api/quick/finish`)
-  deletes the row, its hashes, faces and file and resets the report; startup purges leftovers and
-  `DELETE /api/quick/photos` deletes on demand. Never re-add a purge at the end of the scan.
+- **The photo is a vault row, not a session upload.** There is no ephemeral-photo lifecycle: the
+  photo the parent adds is the reference for this scan and every later one, which is what makes the
+  side-by-side proof and re-scans work. Do not reintroduce temporary uploads.
 - **A finding outlives its photo.** `matches.vault_photo_id` is nullable (`ON DELETE SET NULL`) and
   `matches.reference_rel` points at a copy of the reference photo the scanner writes into
   `evidence/pending/`. `evidence.reference_path()` prefers that copy, so the side-by-side proof,
-  the report and the export bundle keep working after the upload is gone. Never read the reference
+  the report and the export bundle keep working after the photo is removed. Never read the reference
   through `vault_photos` alone.
-- **Deleting a vault photo still deletes its findings** (`database.delete_vault_photo`) — that is
-  the explicit "remove this photo and what came from it" action. Ephemeral purging goes through
-  `purge_ephemeral_photos()` instead, which detaches instead of deleting.
 - **A finding is identified by link + author, never by photo hash.** Two different links to the
   same picture are two findings (each is separately reportable); the same link on the same page from
   the same account is stored once, however many times the page repeats it or however often the page
-  is re-scanned. `Scanner` asks `database.find_match_by_image()` first and
-  `database.find_match_by_site()` for ephemeral entries (the photo id changes every session); both
-  compare `normalize_media_url(image_url)` and `account_name`. Do not collapse distinct URLs by
+  is re-scanned. `Scanner` asks `database.find_match_by_image()` first; it compares
+  `normalize_media_url(image_url)` and `account_name`. Do not collapse distinct URLs by
   pHash — Pinterest-style size variants are different pages and the parent can act on each.
 - **Every scanned site is reported.** `Scanner.on_source` fires once per entry with
   `{url,label,platform,status,images,matches,note}`; `DiscoveryManager._scan` pre-seeds
   `status["sources"]` with every entry as `queued` and `_source_done` fills them in. The front page
   renders it as a collapsible checklist (`SourceChecklist.jsx`) so nobody has to trust a count.
-- **Consent still gates the engines.** `session.engines_available()` returns `expand` only without
-  consent; with consent it returns `lens`, `yandex`, `expand`. The front page asks the consent
-  question once and can run a saved-sites-only search in the meantime — keep that escape hatch,
-  and keep telling the parent which of the two they got.
 
 ## Conventions and gotchas
 
-- **Never add network calls beyond the scanned page.** Captures from the parent's own browser are
-  inbound (`127.0.0.1` only, bearer token); text pivot sends keywords to a search engine only after
-  the parent presses the button; the scheduler reuses those same two paths. The only other outbound requests are the
-  opt-in accuracy packs (`models.install`: one HTTPS GET with a pinned SHA-256, stored in
-  `data/models/`), InsightFace fetching `~/.insightface/models` on first use, and the reverse-image
-  engines behind `allow_photo_upload_for_search` (off by default). All three need an explicit
-  action by the parent; none may run on their own. Matching itself stays local, always.
+- **Never add network calls beyond the scanned page.** Keyword fan-out sends *words* to a search
+  engine only after the parent presses the button; the scheduler reuses that same path. The only
+  other outbound requests are the opt-in accuracy packs (`models.install`: one HTTPS GET with a
+  pinned SHA-256, stored in `data/models/`) and InsightFace fetching `~/.insightface/models` on
+  first use. Both need an explicit action by the parent. No code may upload a photo, and matching
+  stays local, always.
 - **The vault photo teaches a face, not a file.** Facial embedding similarity (512-d InsightFace,
   cosine) is what answers "is this my child in a photo I have never seen?"; pHash only catches
   copies of the uploaded file. Never describe the tool as "finding similar images" in UI copy or
@@ -217,8 +198,9 @@ Flow: `POST /api/discover` → `DiscoveryManager` (thread) → engines propose p
   reports `metrics.unseen_photo` (the bundled 1863/1860 pair) even when the vault is full, because a
   vault copy alone cannot answer "will it find my child in a new photo?". Keep that metric when
   editing the face step.
-- **Scan state vocabulary is `complete` / `partial` / `blocked_auth` / `blocked_robots` /
-  `browser_assisted` / `empty` / `error`.** The scan *job* still finishes (`state: "finished"`);
+- **Scan state vocabulary is `complete` / `partial` / `login_wall` / `blocked_robots` / `empty` /
+  `error` / `stopped`.** Older rows may say `blocked_auth`; `scanner.STATUS_ALIASES` maps it. The
+  scan *job* still finishes (`state: "finished"`);
   per-source status is what carries the nuance. `coverage_json` holds the counters, and a page that
   offered pictures but scored none must never be `complete`.
 - **The Chromium build is pinned to `.playwright-browsers/` in the project root** (`paths.py`
@@ -233,7 +215,7 @@ Flow: `POST /api/discover` → `DiscoveryManager` (thread) → engines propose p
   missing, because without it every scan dies with `SessionError` before touching a page. When
   testing that state, move `~/.cache/ms-playwright` aside and restart — do not uninstall.
 - **Never run a verification scan against the live `data/` directory.** Every scan starts clean
-  (`session.clear_earlier_findings`), so a test scan deletes the parent's pending findings. Point
+  (`evidence.clear_pending_findings`), so a test scan deletes the parent's pending findings. Point
   `KIDGUARD_DATA_DIR` at a temp dir and start a second server on another port instead.
 - **One picture at several widths is one finding.** `database.normalize_media_url` strips size
   tokens (`250px-`, `236x`, `280x280_RS`, `w_500`) before comparing, because pages serve the same
@@ -253,15 +235,16 @@ Flow: `POST /api/discover` → `DiscoveryManager` (thread) → engines propose p
   `account_from_url`) — keep them testable without a browser; `tests/test_platforms.py` covers them.
 - **`entry["platform"]` overrides detection** for a watchlist row (used by tests to point an
   adapter at a local fixture server).
-- **Every new search starts clean.** `session.clear_earlier_findings()` runs at the start of both
-  scan entry points (`session.start_quick_scan`, `POST /api/scans/run`) and deletes `pending`
+- **Every new search starts clean.** `evidence.clear_pending_findings()` runs at the start of both
+  scan entry points (`POST /api/scan/all`, `POST /api/scans/run`) and deletes `pending`
   matches plus their `evidence/pending` copies; `verified` (locked evidence) and `false_positive`
   (the ignore list) survive because the parent decided on them. `DiscoveryManager.mark_cleared()`
   carries the count into the scan snapshot as `cleared`, and both scan UIs say it out loud.
 - **The site roster decides what a scan touches** (`backend/sources.py`, `sites` table,
   `database.DEFAULT_SITES`). Every row is a target: `kind='platform'` rows open their public front
   page, `kind='site'` rows are whatever the parent added, and the single `kind='internet'` row is
-  the gate for the reverse-image engines (`sources.engines_for`). A scan's entry list is
+  the open-web row (keywords and saved links; it needs no permission because nothing is uploaded).
+  A scan's entry list is
   `sources.roster_entries()` plus `sources.scan_seeds()` (which puts a saved profile ahead of its
   platform's front page). Seeding happens once, guarded by the `sites_seeded` setting, so
   *Clear all* stays cleared across restarts; `clear_all()` also drops saved watchlist links.
@@ -318,9 +301,8 @@ Flow: `POST /api/discover` → `DiscoveryManager` (thread) → engines propose p
 
 - **A page is not a profile.** Headless Chromium sees the first screen; a scan therefore walks the
   public feed first via `backend/deepwalk.py` (`deep_walk` setting, default on). Engine per platform:
-  `yt-dlp` for TikTok and Pinterest, `gallery-dl` for Instagram/Facebook (needs the parent's own
-  session, exported to `data/session/cookies.txt` by `browser.export_context_cookies`), public
-  `.json` for Reddit. Measured: a 364-pin Pinterest board walked 300 pins per scan vs a 120-image
+  `yt-dlp` for TikTok and Pinterest, `gallery-dl` for Instagram/Facebook (anonymous only — no
+  cookie file exists), public `.json` for Reddit. Measured: a 364-pin Pinterest board walked 300 pins per scan vs a 120-image
   page cap; TikTok covers all come back with their post URLs.
 - **Cursors, not re-reads.** `database.save_cursor/get_cursor` (`source_cursors` table) remembers the
   position; `_walk_feed` continues there and resets to 0 when a feed is exhausted so the newest posts
@@ -328,8 +310,8 @@ Flow: `POST /api/discover` → `DiscoveryManager` (thread) → engines propose p
 - **Screenshots are lazy.** Walked images are checked without a browser page; `_PostScreenshotPage`
   opens the post only when evidence is actually captured. Keep it that way: 300 page loads per scan
   is not acceptable politeness.
-- **Never report an empty feed for a refused one.** `WalkResult.needs_session` + `note` carry the
-  reason (no session, expired session, blocked). UI/API must show the reason (`sites.last_walked`,
+- **Never report an empty feed for a refused one.** `WalkResult.login_wall` + `note` carry the
+  reason (login stub, refused, blocked). UI/API must show the reason (`sites.last_walked`,
   `last_walk_total`, `last_message`), because "scanned 22 images" without context was the exact
   complaint that started this work.
 - Live tests are marked `live` (deselected by default): `pytest -m live backend/tests/test_deepwalk.py`

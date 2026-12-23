@@ -223,11 +223,6 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Randomised delay window (seconds) between page visits.
     "page_delay_min": 1.0,
     "page_delay_max": 2.0,
-    # Optional local session: reuse the parent's own logged-in browser profile
-    # (kept in data/browser_profile) or a Netscape cookies.txt export.
-    "use_own_session": False,
-    "session_headful": False,
-    "session_cookies_file": "",
     # robots.txt policy: "user_initiated" fetches one page on the parent's
     # instruction and records the objection, "respect" stops, "ignore" skips the check.
     "robots_policy": "user_initiated",
@@ -255,14 +250,18 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "visual_similarity_threshold": 0.80,
     # Which InsightFace bundle the vault embeddings were built with.
     "face_model": "",
-    # Automatic discovery: reverse-image engines answer only if the photo is
-    # uploaded to them, so that stays off until the parent says yes.
-    "allow_photo_upload_for_search": False,
     # Text-only discovery: search pages for the parent's own keywords. No image
     # is ever uploaded; only the words the parent typed leave the machine.
     "text_pivot_engines": "duckduckgo",
     "searxng_url": "",
     "text_pivot_max_results": 20,
+    # One-button scan: how many search queries to fan out (one per platform) and
+    # how many pages one scan may open in total.
+    "scan_all_max_queries": 12,
+    "scan_all_max_pages": 60,
+    # Same-site links followed away from a saved page, so a gallery index is
+    # read without turning one scan into a crawl of the whole domain.
+    "link_follow_depth": 2,
     # The words the parent is willing to search for: a school name, a club tag,
     # a public handle. Images are never uploaded; only these words leave.
     "text_pivot_keywords": "",
@@ -604,18 +603,19 @@ def _validated_settings(raw: dict[str, Any]) -> dict[str, Any]:
         min(0.95, max(0.60, float(raw.get("visual_similarity_threshold", 0.80)))), 3
     )
     raw["face_model"] = str(raw.get("face_model") or "")[:40]
-    raw["allow_photo_upload_for_search"] = bool(
-        raw.get("allow_photo_upload_for_search", False)
+    raw["scan_all_max_queries"] = int(
+        min(30, max(1, int(raw.get("scan_all_max_queries", 12))))
     )
+    raw["scan_all_max_pages"] = int(
+        min(300, max(1, int(raw.get("scan_all_max_pages", 60))))
+    )
+    raw["link_follow_depth"] = int(min(5, max(0, int(raw.get("link_follow_depth", 2)))))
     raw["discovery_max_pages"] = int(
         min(200, max(1, int(raw.get("discovery_max_pages", 40))))
     )
     raw["discovery_max_candidates"] = int(
         min(2000, max(20, int(raw.get("discovery_max_candidates", 400))))
     )
-    raw["use_own_session"] = bool(raw.get("use_own_session", False))
-    raw["session_headful"] = bool(raw.get("session_headful", False))
-    raw["session_cookies_file"] = str(raw.get("session_cookies_file") or "")[:2048]
     return raw
 
 
@@ -649,7 +649,6 @@ def add_vault_photo(
     byte_size: int,
     faces: Iterable[dict[str, Any]],
     hashes: dict[str, int] | None = None,
-    ephemeral: bool = False,
     pdq_hash: str = "",
     pdq_quality: float | None = None,
     face_engine: str = "insightface",
@@ -660,8 +659,8 @@ def add_vault_photo(
         cur = conn.execute(
             "INSERT INTO vault_photos"
             " (filename, rel_path, phash, width, height, face_count, byte_size, created_at,"
-            " ephemeral, pdq_hash, pdq_quality)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " pdq_hash, pdq_quality)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 filename,
                 rel_path,
@@ -671,7 +670,6 @@ def add_vault_photo(
                 len(faces),
                 byte_size,
                 now,
-                1 if ephemeral else 0,
                 pdq_hash,
                 pdq_quality,
             ),
@@ -721,48 +719,13 @@ def get_vault_photo(photo_id: int | None) -> dict[str, Any] | None:
         )
 
 
-def find_vault_photo_by_hash(
-    phash: str, *, ephemeral: bool | None = None
-) -> dict[str, Any] | None:
-    query = "SELECT * FROM vault_photos WHERE phash = ?"
-    params: list[Any] = [phash]
-    if ephemeral is not None:
-        query += " AND ephemeral = ?"
-        params.append(1 if ephemeral else 0)
+def find_vault_photo_by_hash(phash: str) -> dict[str, Any] | None:
     with connect() as conn:
-        return _row(conn.execute(query + " ORDER BY id", params).fetchone())
-
-
-def list_ephemeral_photos() -> list[dict[str, Any]]:
-    with connect() as conn:
-        rows = conn.execute(
-            "SELECT * FROM vault_photos WHERE ephemeral = 1 ORDER BY id"
-        ).fetchall()
-    return [dict(row) for row in rows]
-
-
-def purge_ephemeral_photos() -> dict[str, Any]:
-    """Forget the uploads a quick scan was given, keeping its findings.
-
-    Findings point at their own copy of the reference photo, introduced when
-    the match was recorded, so detaching them here loses no evidence.
-    """
-    photos = list_ephemeral_photos()
-    if not photos:
-        return {"photos": 0, "matches_detached": 0}
-    detached = 0
-    with connect() as conn:
-        for photo in photos:
-            cur = conn.execute(
-                "UPDATE matches SET vault_photo_id = NULL WHERE vault_photo_id = ?",
-                (photo["id"],),
-            )
-            detached += cur.rowcount or 0
+        return _row(
             conn.execute(
-                "DELETE FROM dismissed WHERE vault_photo_id = ?", (photo["id"],)
-            )
-            conn.execute("DELETE FROM vault_photos WHERE id = ?", (photo["id"],))
-    return {"photos": len(photos), "matches_detached": detached}
+                "SELECT * FROM vault_photos WHERE phash = ? ORDER BY id", (phash,)
+            ).fetchone()
+        )
 
 
 def delete_vault_photo(photo_id: int) -> dict[str, Any] | None:
@@ -770,8 +733,7 @@ def delete_vault_photo(photo_id: int) -> dict[str, Any] | None:
     if not photo:
         return None
     with connect() as conn:
-        # Deleting a photo from the vault takes its findings with it. Quick-scan
-        # uploads go through purge_ephemeral_photos instead, which keeps them.
+        # Deleting a photo from the vault takes its findings with it.
         conn.execute("DELETE FROM matches WHERE vault_photo_id = ?", (photo_id,))
         conn.execute("DELETE FROM vault_photos WHERE id = ?", (photo_id,))
         conn.execute("DELETE FROM dismissed WHERE vault_photo_id = ?", (photo_id,))
@@ -1449,6 +1411,13 @@ def add_dismissal(
         )
 
 
+def ignored_hash_count() -> int:
+    """How many pictures the parent has told KidGuard to stop flagging."""
+    with connect() as conn:
+        row = conn.execute("SELECT COUNT(*) AS total FROM dismissed").fetchone()
+    return int(row["total"] if row else 0)
+
+
 def is_dismissed(
     *, vault_photo_id: int, found_phash: str, image_url: str, page_url: str
 ) -> bool:
@@ -1625,7 +1594,7 @@ def source_health() -> list[dict[str, Any]]:
             status = "warning"
             hint = (
                 "The last scans opened this site but found no images. Its layout may have "
-                "changed — paste an image link from the page, or enable your own session."
+                "changed — paste an image link from the page."
             )
         elif item["images_checked"] == 0 and item["walls"] > 0:
             status = "blocked"

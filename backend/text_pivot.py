@@ -27,6 +27,17 @@ USER_AGENT = (
 MIN_QUERY_GAP_SECONDS = 3.0
 _last_query_at = 0.0
 
+# The public surfaces a scan fans out to. `site:` keeps the search engine honest
+# about where it looked, and costs one request per platform.
+FAN_OUT_SITES = (
+    "facebook.com",
+    "instagram.com",
+    "tiktok.com",
+    "x.com",
+    "reddit.com",
+    "youtube.com",
+)
+
 _RESULT_LINK = re.compile(
     r'<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>(.*?)</a>',
     re.I | re.S,
@@ -63,6 +74,25 @@ def queries_for(keywords: str, *, max_queries: int = 5) -> list[str]:
     """Turn the parent's comma-separated keywords into plain search queries."""
     parts = [part.strip() for part in re.split(r"[,;\n]", keywords or "")]
     return [part for part in parts if part][:max_queries]
+
+
+def platform_queries(
+    keywords: str,
+    *,
+    limit: int = 12,
+    sites: tuple[str, ...] = FAN_OUT_SITES,
+    max_keywords: int = 2,
+) -> list[str]:
+    """One query per public platform, plus a plain web query per keyword.
+
+    Only the parent's words travel; the photo never does.
+    """
+    terms = queries_for(keywords, max_queries=max_keywords)
+    queries: list[str] = []
+    for term in terms:
+        queries.append(term)
+        queries.extend(f"{term} site:{site}" for site in sites)
+    return queries[: max(1, int(limit))]
 
 
 def _pace() -> None:
@@ -142,9 +172,25 @@ def discover(
     limit: int | None = None,
 ) -> dict[str, Any]:
     """Run the configured engines over the parent's keywords."""
+    queries = queries_for(keywords)
+    if not queries:
+        return {
+            "queries": [],
+            "results": [],
+            "errors": ["No keywords were given, so nothing was searched."],
+        }
+    return discover_queries(queries, settings=settings, limit=limit)
+
+
+def discover_queries(
+    queries: list[str],
+    *,
+    settings: dict[str, Any] | None = None,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """Run the configured engine over explicit query strings."""
     settings = settings or database.get_settings()
     limit = int(limit or settings.get("text_pivot_max_results", 20))
-    queries = queries_for(keywords)
     if not queries:
         return {
             "queries": [],

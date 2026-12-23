@@ -127,8 +127,8 @@ def test_page_with_only_dead_images_is_partial_not_complete(tmp_path):
 
 def test_coverage_block_reports_capture_mode_and_counters():
     outcome = scanner.ScanOutcome(pages_scanned=1, candidates_found=4, media_scored=2)
-    coverage = outcome.coverage(capture_mode="user_browser_assisted")
-    assert coverage["capture_mode"] == "user_browser_assisted"
+    coverage = outcome.coverage()
+    assert coverage["capture_mode"] == "automated"
     assert coverage["candidates_found"] == 4
     assert coverage["media_scored"] == 2
     assert set(outcome.counters()) == {
@@ -146,6 +146,7 @@ def test_coverage_block_reports_capture_mode_and_counters():
 
 def test_status_aliases_keep_old_rows_readable():
     assert scanner.normalize_status("ok") == "complete"
-    assert scanner.normalize_status("login_wall") == "blocked_auth"
+    assert scanner.normalize_status("login_wall") == "login_wall"
+    assert scanner.normalize_status("blocked_auth") == "login_wall"
     assert scanner.normalize_status("blocked_by_robots") == "blocked_robots"
     assert scanner.normalize_status("partial") == "partial"

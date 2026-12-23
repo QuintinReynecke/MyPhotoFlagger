@@ -37,8 +37,6 @@ export default function VaultManager({ onChanged }) {
   const [report, setReport] = useState(null);
   const [folder, setFolder] = useState("");
   const [preview, setPreview] = useState(null);
-  const [searchFor, setSearchFor] = useState(null);
-  const [engines, setEngines] = useState([]);
   const fileInput = useRef(null);
 
   const load = useCallback(async () => {
@@ -101,17 +99,6 @@ export default function VaultManager({ onChanged }) {
       toast.push("Photo removed from the vault.", "success");
       await load();
       onChanged?.();
-    } catch (error) {
-      toast.push(error.message, "error");
-    }
-  };
-
-  const openSearch = async (photo) => {
-    setSearchFor(photo);
-    setEngines([]);
-    try {
-      const body = await api.get(`/api/vault/${photo.id}/reverse-search`);
-      setEngines(body.engines);
     } catch (error) {
       toast.push(error.message, "error");
     }
@@ -268,7 +255,6 @@ export default function VaultManager({ onChanged }) {
                     </p>
                   </div>
                   <div className="flex shrink-0 gap-1">
-                    <IconButton icon="search" label="Reverse image search" onClick={() => openSearch(photo)} />
                     <IconButton icon="trash" label="Remove photo" tone="danger" onClick={() => remove(photo)} />
                   </div>
                 </div>
@@ -290,9 +276,6 @@ export default function VaultManager({ onChanged }) {
               <span>
                 Added {formatDateTime(preview.created_at)} · pHash {preview.phash}
               </span>
-              <Button size="sm" variant="secondary" icon="search" onClick={() => { const photo = preview; setPreview(null); openSearch(photo); }}>
-                Search the web for this photo
-              </Button>
             </div>
           ) : null
         }
@@ -306,49 +289,6 @@ export default function VaultManager({ onChanged }) {
         ) : null}
       </Modal>
 
-      <Modal
-        open={Boolean(searchFor)}
-        onClose={() => setSearchFor(null)}
-        title="Reverse image search"
-        description="Open a search engine, then drag this photo into its search box."
-        size="lg"
-      >
-        <div className="grid gap-4 sm:grid-cols-[220px_1fr]">
-          <div className="space-y-2">
-            {searchFor ? (
-              <img
-                src={vaultImageUrl(searchFor.id, "full")}
-                alt={searchFor.filename}
-                draggable
-                className="w-full cursor-grab rounded-xl border border-line object-contain active:cursor-grabbing"
-              />
-            ) : null}
-            <p className="text-center text-[11px] text-ink-faint">Drag this image into the search tab</p>
-          </div>
-          <div className="space-y-2">
-            {engines.length === 0 ? <Spinner /> : null}
-            {engines.map((engine) => (
-              <div key={engine.id} className="flex items-start justify-between gap-3 rounded-xl border border-line bg-white p-3">
-                <div>
-                  <p className="text-sm font-semibold text-ink">{engine.name}</p>
-                  <p className="text-xs text-ink-soft">{engine.note}</p>
-                </div>
-                <a
-                  href={engine.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-line px-2.5 py-1.5 text-xs font-semibold text-brand hover:border-brand/40"
-                >
-                  Open <Icon name="external" className="size-3" />
-                </a>
-              </div>
-            ))}
-            <p className="rounded-lg bg-paper-deep px-3 py-2 text-xs text-ink-soft">
-              KidGuard never uploads anything itself — these searches only happen if you drop the image in your own browser.
-            </p>
-          </div>
-        </div>
-      </Modal>
     </div>
   );
 }

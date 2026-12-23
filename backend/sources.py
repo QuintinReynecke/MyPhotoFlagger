@@ -19,29 +19,20 @@ import platforms
 # green means "this scan can read it", amber means "it will likely block us".
 STATUS_LABELS: dict[str, tuple[str, str, bool]] = {
     "connected": ("Connected", "{images} photos checked", True),
-    "ready": ("Ready", "Image search engines are switched on", True),
+    "ready": ("Ready", "Searched by words and by link — nothing is uploaded", True),
     "empty": ("Opened, no photos", "The page loaded but held no photos", False),
     "blocked": (
         "Login wall",
-        "Blocked the public view — your own session can read more",
+        "Showed only its public preview; KidGuard never signs in",
         False,
     ),
     "error": ("Could not open", "The page did not load", False),
     "never": ("Not checked yet", "Run a scan to test it", False),
-    "needs_permission": (
-        "Needs your permission",
-        "The search engines only answer if the photo is sent to them",
-        False,
-    ),
 }
 
 
 def _host(url: str) -> str:
     return (urlparse(url).hostname or "").lower().removeprefix("www.")
-
-
-def _internet_status(consent: bool) -> str:
-    return "ready" if consent else "needs_permission"
 
 
 def _coverage_detail(images: int, walked: int, total: int | None) -> str:
@@ -52,9 +43,9 @@ def _coverage_detail(images: int, walked: int, total: int | None) -> str:
     return f"{images} image{'' if images == 1 else 's'} checked from {posts} walked"
 
 
-def _status_key(row: dict[str, Any], consent: bool) -> str:
+def _status_key(row: dict[str, Any]) -> str:
     if row.get("kind") == "internet":
-        return _internet_status(consent)
+        return "ready"
     stored = str(row.get("last_status") or "")
     images = int(row.get("last_images") or 0)
     if not stored:
@@ -70,10 +61,9 @@ def _status_key(row: dict[str, Any], consent: bool) -> str:
 
 def list_sites() -> list[dict[str, Any]]:
     """Catalogue rows with a status the parent can read at a glance."""
-    consent = bool(database.get_settings().get("allow_photo_upload_for_search", False))
     report: list[dict[str, Any]] = []
     for row in database.list_sites():
-        key = _status_key(row, consent)
+        key = _status_key(row)
         label, detail, healthy = STATUS_LABELS[key]
         enabled = bool(row.get("enabled"))
         if not enabled:
@@ -171,10 +161,7 @@ def internet_enabled() -> bool:
 
 
 def engines_for(settings: dict[str, Any]) -> list[str]:
-    """Which engines the parent's choices allow right now, widest reach first."""
-    consent = bool(settings.get("allow_photo_upload_for_search", False))
-    if internet_enabled() and consent:
-        return ["lens", "yandex", "expand"]
+    """Which engines can run right now. Nothing here uploads a photo."""
     return ["expand"]
 
 

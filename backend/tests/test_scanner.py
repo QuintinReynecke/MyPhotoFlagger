@@ -344,7 +344,7 @@ def test_image_cap_and_min_dimension_settings(site, vaulted_child):
 # Feed walking. The discovery call is the one stub (it would hit the real
 # platform); downloading, hashing, face checks, evidence and cursors are real.
 # --------------------------------------------------------------------------- #
-def _walk_result(items, *, posts, total, exhausted, needs_session=False, note=""):
+def _walk_result(items, *, posts, total, exhausted, login_wall=False, note=""):
     import deepwalk
 
     result = deepwalk.WalkResult(
@@ -354,7 +354,7 @@ def _walk_result(items, *, posts, total, exhausted, needs_session=False, note=""
         posts_walked=posts,
         posts_total=total,
         exhausted=exhausted,
-        needs_session=needs_session,
+        login_wall=login_wall,
         note=note,
     )
     result.items = list(items)
@@ -459,13 +459,13 @@ def test_feed_walk_without_a_reachable_feed_still_scans_the_page(
             posts=0,
             total=None,
             exhausted=False,
-            needs_session=True,
-            note="This site only shows a stub without your own session.",
+            login_wall=True,
+            note="This site only shows a login stub to visitors.",
         ),
     )
 
     assert outcome.matches_found >= 3, "the page view must still run"
-    assert any("stub without your own session" in message for _, message in logs)
+    assert any("login stub" in message for _, message in logs)
 
 
 def test_face_check_allowance_running_out_is_reported(site, vaulted_child):
@@ -518,7 +518,7 @@ def test_summary_says_a_stub_is_not_the_profile():
     assert "not a real look" in message
 
 
-def test_summary_mentions_the_session_when_a_wall_limited_the_scan():
+def test_summary_is_honest_about_a_login_wall_without_offering_a_login():
     runner = scanner.Scanner(settings={}, vault_index=[])
     runner.outcome.images_scanned = 84
     runner.outcome.pages_scanned = 1
@@ -526,8 +526,9 @@ def test_summary_mentions_the_session_when_a_wall_limited_the_scan():
 
     message = runner._summary_message()
 
-    assert "only part of its content" in message
-    assert "Use my own browser session" in message
+    assert "public preview" in message
+    assert "never signs in" in message
+    assert "own browser session" not in message
 
 
 def test_robots_respect_policy_skips_the_page(site, vaulted_child, monkeypatch):

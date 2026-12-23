@@ -156,6 +156,22 @@ _IMAGE_SCRIPT = r"""
   };
   visit(document, 0);
 
+  // Social cards: og:image and its friends are the picture a page declares as
+  // *its* image. On a walled page that preview is the only picture a visitor
+  // can see, so it is exactly the one worth comparing.
+  [
+    'meta[property="og:image"]',
+    'meta[property="og:image:secure_url"]',
+    'meta[property="og:image:url"]',
+    'meta[name="twitter:image"]',
+    'meta[name="twitter:image:src"]',
+    'link[rel="image_src"]',
+  ].forEach((selector) => {
+    document.querySelectorAll(selector).forEach((node) => {
+      push(node.getAttribute('content') || node.getAttribute('href'), 0, 0);
+    });
+  });
+
   // Hydration payloads: Next.js, Nuxt and platform state blobs ship the feed
   // images as JSON strings inside the HTML, with no <img> in sight.
   const looksLikeImage = (value) => /^https?:\/\/[^\s"']+\.(jpe?g|png|webp|avif|gif)(\?[^\s"']*)?$/i.test(value);
@@ -285,9 +301,8 @@ class ScanStopped(Exception):
 SCAN_STATES = (
     "complete",
     "partial",
-    "blocked_auth",
+    "login_wall",
     "blocked_robots",
-    "browser_assisted",
     "error",
     "empty",
     "stopped",
@@ -296,7 +311,7 @@ SCAN_STATES = (
 STATUS_ALIASES = {
     "ok": "complete",
     "completed": "complete",
-    "login_wall": "blocked_auth",
+    "blocked_auth": "login_wall",
     "blocked_by_robots": "blocked_robots",
 }
 
@@ -329,9 +344,12 @@ class ScanOutcome:
     expired_urls: int = 0
     warnings: list[str] = field(default_factory=list)
 
-    def coverage(self, *, capture_mode: str = "automated") -> dict[str, Any]:
+    def coverage(
+        self, *, capture_mode: str = "automated", public_preview_only: bool = False
+    ) -> dict[str, Any]:
         return {
             "capture_mode": capture_mode,
+            "public_preview_only": bool(public_preview_only),
             "pages_scanned": self.pages_scanned,
             "candidates_found": self.candidates_found,
             "media_fetched": self.media_fetched,
@@ -416,7 +434,7 @@ class Scanner:
 
         with sync_playwright() as playwright:
             try:
-                browser, context, session = browser_module.build_context(
+                browser, context, browser_info = browser_module.build_context(
                     playwright, self.settings
                 )
             except Exception as exc:  # pragma: no cover - host specific
@@ -424,20 +442,11 @@ class Scanner:
                 self.outcome.message = str(exc)
                 self.log("error", self.outcome.message)
                 return self.outcome
-            if session["mode"] == "own-session":
-                self.log(
-                    "info",
-                    "Using your own local browser session (cookies stay in "
-                    f"{browser_module.profile_dir()}).",
-                )
-            elif session["mode"] == "cookies-file":
-                self.log(
-                    "info",
-                    f"Imported {session['cookies_imported']} cookie(s) from your local "
-                    "cookies file — scans run with your own session.",
-                )
-            else:
-                self.log("info", "Scanning anonymously (no saved session or cookies).")
+            self.log(
+                "info",
+                f"Scanning anonymously with {browser_info.get('engine', 'chromium')}"
+                " — no account, no cookies.",
+            )
             context.route("**/*", self._route_filter)
             try:
                 for index, entry in enumerate(entries):
@@ -484,10 +493,10 @@ class Scanner:
             )
         if self.outcome.notes:
             text += " " + " ".join(self.outcome.notes[:2])
-        elif self.outcome.login_walls and not self.settings.get("use_own_session"):
+        elif self.outcome.login_walls:
             text += (
-                " A site showed only part of its content because nobody was signed "
-                "in — turn on “Use my own browser session” to see the rest."
+                " A site showed only its public preview because the rest needs a "
+                "login — KidGuard never signs in, so that part was not checked."
             )
         return text
 
@@ -519,9 +528,6 @@ class Scanner:
         limit = int(self.settings.get("deep_walk_limit", 300))
         cursor = database.get_cursor(url)
         position = 0 if cursor.get("exhausted") else int(cursor.get("position") or 0)
-        cookies = browser_module.cookies_file(self.settings)
-        if cookies is None and self.settings.get("use_own_session"):
-            cookies = browser_module.export_context_cookies(context)
         self.log(
             "info",
             f"{label}: walking the public feed from post {position + 1} "
@@ -529,11 +535,7 @@ class Scanner:
         )
         try:
             walked = deepwalk.walk(
-                url,
-                platform_key=platform.key,
-                limit=limit,
-                offset=position,
-                cookies=cookies,
+                url, platform_key=platform.key, limit=limit, offset=position
             )
         except Exception as exc:  # pragma: no cover - engine realities
             self.log("warn", f"{label}: feed walk failed ({type(exc).__name__})")
@@ -544,7 +546,7 @@ class Scanner:
                 "walk_total": None,
                 "note": "",
             }
-        if walked.needs_session or not walked.items:
+        if walked.login_wall or not walked.items:
             note = walked.summary()
             self.log("info", f"{label}: {note}")
             return {
@@ -553,7 +555,7 @@ class Scanner:
                 "walked": walked.posts_walked,
                 "walk_total": walked.posts_total,
                 "note": note,
-                "needs_session": walked.needs_session,
+                "login_wall": walked.login_wall,
             }
 
         next_position = position + walked.posts_walked
@@ -720,7 +722,7 @@ class Scanner:
                     time.sleep(0.6)
             else:
                 if blocked_by_wall:
-                    status = "blocked_auth"
+                    status = "login_wall"
                 elif failures and failures >= len(attempts):
                     status = "error"
                     messages.append("Could not open the page.")
@@ -739,20 +741,14 @@ class Scanner:
             if checked and not blocked_by_wall:
                 status = "partial" if success_wall else "complete"
             if blocked_by_wall:
-                status = "blocked_auth" if status in {"complete", "empty"} else status
+                status = "login_wall" if status in {"complete", "empty"} else status
                 self.outcome.login_walls += 1
                 messages.append("Login wall encountered - partial scan")
                 self.log("warn", f"{label}: Login wall encountered - partial scan")
-                if not self.settings.get("use_own_session"):
-                    messages.append(
-                        f"{platform.name} blocked the public view. Enable “Use my own "
-                        "browser session” in the Scan tab to scan with your own login."
-                    )
-                    self.log(
-                        "warn",
-                        f"{label}: {platform.name} blocked the public view — "
-                        "own-session mode can read more.",
-                    )
+                messages.append(
+                    f"{platform.name} blocked the public view. Only the public "
+                    "preview could be checked."
+                )
             elif success_wall:
                 # The site's own view was gated, but the plugin/photo grid still
                 # gave us pictures. Count it: the parent should know this scan saw
@@ -781,7 +777,7 @@ class Scanner:
                 note = (
                     f"{platform.name} showed only {checked} picture(s), so this was "
                     "not a real look at the profile — wait a few minutes and scan "
-                    "again, or turn on “Use my own browser session”."
+                    "again, or paste a direct image link."
                 )
                 self.outcome.notes.append(note)
                 messages.append(note)
@@ -898,6 +894,7 @@ class Scanner:
             self._dismiss_popups(page, label)
 
             login_wall = walled_on_arrival or self._login_wall(page, platform.key)
+            capture["public_preview_only"] = bool(login_wall)
             if login_wall:
                 self.log(
                     "warn",
@@ -1373,9 +1370,9 @@ class Scanner:
                 scoring_model=match.get("model_id") or "",
                 coverage_json=json.dumps(
                     self.outcome.coverage(
-                        capture_mode="user_browser_assisted"
-                        if (capture or {}).get("tier") == "browser_capture"
-                        else "automated"
+                        public_preview_only=bool(
+                            (capture or {}).get("public_preview_only")
+                        )
                     )
                 ),
             )
@@ -1608,7 +1605,7 @@ def manual_scan_image(
     worker = Scanner(settings=settings, vault_index=vault_index, log=emit)
 
     with sync_playwright() as playwright:
-        browser, context, session = browser_module.build_context(playwright, settings)
+        browser, context, browser_info = browser_module.build_context(playwright, settings)
         try:
             page = context.new_page()
             page.set_default_timeout(30_000)
@@ -1648,7 +1645,7 @@ def manual_scan_image(
                 "match": worker.last_match,
                 "already_flagged": worker.outcome.duplicates > 0,
                 "images_checked": worker.outcome.images_scanned,
-                "session": session["mode"],
+                "browser": browser_info["mode"],
             }
         finally:
             context.close()

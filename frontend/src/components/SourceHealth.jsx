@@ -37,7 +37,7 @@ export default function SourceHealth({ refreshKey = 0 }) {
 
   if (!sources.length) return null;
   const troubled = sources.filter(
-    (source) => !["complete", "ok", "browser_assisted"].includes(source.status)
+    (source) => !["complete", "ok"].includes(source.status)
   );
 
   return (

@@ -22,9 +22,8 @@ def test_the_roster_ships_with_the_required_places_switched_on(roster):
         assert required in names, required
     assert all(row["enabled"] for row in rows)
     assert all(row["builtin"] for row in rows)
-    assert [row["status"] for row in rows if row["name"] == "Internet"] == [
-        "needs_permission"
-    ]
+    internet = next(row for row in rows if row["name"] == "Internet")
+    assert internet["status"] == "ready"
 
 
 def test_select_none_then_all_leaves_the_defaults_in_place():
@@ -101,14 +100,14 @@ def test_switching_a_site_off_takes_it_out_of_the_scan():
     ]
 
 
-def test_the_internet_row_decides_whether_the_engines_speak(roster):
+def test_no_engine_ever_needs_a_photo_uploaded(roster):
+    """Whatever the settings say, the engine set stays text-only."""
     settings = dict(database.get_settings())
-    settings["allow_photo_upload_for_search"] = True
-    assert sources.engines_for(settings) == ["lens", "yandex", "expand"]
+    assert sources.engines_for(settings) == ["expand"]
 
     internet = database.get_site_by_key("internet")
     database.update_site(internet["id"], enabled=0)
-    assert sources.engines_for(settings) == ["expand"], "the parent said no"
+    assert sources.engines_for(settings) == ["expand"]
 
 
 def test_a_finished_page_writes_its_health_onto_the_row_it_came_from(roster):

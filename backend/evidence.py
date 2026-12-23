@@ -126,13 +126,21 @@ def build_coverage_report(match: dict[str, Any]) -> dict[str, Any]:
         except (TypeError, ValueError):
             coverage = {}
     tier = match.get("capture_tier") or "public"
-    capture_mode = coverage.get("capture_mode") or (
-        "user_browser_assisted" if tier == "browser_capture" else "automated"
-    )
+    capture_mode = coverage.get("capture_mode") or "automated"
+    preview_only = bool(coverage.get("public_preview_only"))
+    warnings = list(coverage.get("warnings") or [])
+    if preview_only:
+        warnings.insert(
+            0,
+            "The site showed a login wall. Only its public preview (the picture it "
+            "advertises for this URL) could be checked; the rest of the page needs "
+            "an account, which KidGuard never uses.",
+        )
     return {
         "case_id": case_id(match),
         "generated_at": database.utcnow(),
         "capture_mode": capture_mode,
+        "public_preview_only": preview_only,
         "capture_method": _captured_via(match)["method"],
         "capture_tier": tier,
         "capture_policy": match.get("capture_policy") or "not recorded",
@@ -153,7 +161,7 @@ def build_coverage_report(match: dict[str, Any]) -> dict[str, Any]:
             )
             if key in coverage
         },
-        "warnings": coverage.get("warnings") or [],
+        "warnings": warnings,
         "honesty": (
             "A finding proves the matched picture was public at the recorded time. "
             "It does not prove the rest of the page was read: check the counters."
@@ -322,6 +330,70 @@ def build_report(match: dict[str, Any]) -> str:
     )
 
 
+def build_summary(match: dict[str, Any]) -> str:
+    """One screen of plain English: who, where, when, how sure, what next."""
+    metadata = build_metadata(match)
+    found = metadata["found_at"]
+    analysis = metadata["match_analysis"]
+    coverage = build_coverage_report(match)
+    tier = TIER_TEXT.get(analysis["review_tier"], "needs your review")
+    score = analysis.get("confidence_percent")
+    lines = [
+        "KIDGUARD LOCAL — PROOF PACK",
+        "=" * 60,
+        "",
+        "WHAT THIS IS",
+        "  A local record of a public web page that showed a picture matching your",
+        "  child's vault photo. Every comparison happened on your own computer.",
+        "",
+        "WHO",
+        f"  Account or site: {found['account_or_site'] or 'unknown'}",
+        f"  Platform:        {found['platform'] or 'general web'}",
+        f"  Domain:          {found['domain']}",
+        "",
+        "WHERE",
+        f"  Page:  {found['page_url']}",
+        f"  Title: {found['page_title'] or 'no title'}",
+        f"  Image: {found['image_url']}",
+        "",
+        "WHEN",
+        f"  Found: {found['discovered_at']}",
+        f"  Method: {coverage['capture_method']} ({coverage['capture_mode']})",
+        "",
+        "WHY IT MATCHED",
+        f"  Kind of match: {analysis['type']}",
+        f"  Confidence: {score if score is not None else 'not recorded'}% — {tier}",
+        f"  In plain words: {analysis['explanation']}",
+        "",
+        "HOW SURE TO BE",
+        "  The score is a similarity measurement, not a probability. Look at the two",
+        "  pictures side by side before you decide. If this is not your child, press",
+        "  \"Not this person\" in KidGuard so the same picture is never flagged again.",
+        "",
+        "HOW MUCH OF THE PAGE WAS READ",
+        f"  Capture mode: {coverage['capture_mode']}",
+        f"  Public preview only: {'yes' if coverage['public_preview_only'] else 'no'}",
+        f"  Pages scanned: {coverage['counters'].get('pages_scanned', 'not recorded')}",
+        f"  Pictures scored: {coverage['counters'].get('media_scored', 'not recorded')}",
+        f"  Login walls hit: {coverage['counters'].get('login_walls', 'not recorded')}",
+        "",
+        "WHAT IS IN THIS PACK",
+        "  screenshot.png ....... the whole page as it looked when the match was found",
+        "  matched_image.jpg .... a local copy of the picture that matched",
+        "  reference_photo.jpg .. the vault photo it was compared with",
+        "  metadata.json ........ machine-readable record",
+        "  report.txt ........... the long-form report",
+        "  scoring_metadata.json  thresholds, gates and runner-up margin",
+        "  coverage_report.json . capture mode, counters and warnings",
+        "",
+        coverage["honesty"],
+        "",
+        "This pack was built on your computer. No photo or URL was uploaded anywhere.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
 def _copy_if_exists(source: str | None, destination: Path) -> bool:
     path = paths.from_rel(source)
     if path is None or not path.exists():
@@ -369,6 +441,7 @@ def lock_verified_evidence(match: dict[str, Any]) -> dict[str, Any]:
 
 
 BAG_PAYLOAD = (
+    "SUMMARY.txt",
     "screenshot.png",
     "matched_image.jpg",
     "reference_photo.jpg",
@@ -381,6 +454,7 @@ BAG_PAYLOAD = (
 
 
 def write_scoring_files(target_dir: Path, match: dict[str, Any]) -> None:
+    (target_dir / "SUMMARY.txt").write_text(build_summary(match), encoding="utf-8")
     (target_dir / "scoring_metadata.json").write_text(
         json.dumps(build_scoring_metadata(match), indent=2), encoding="utf-8"
     )
@@ -448,13 +522,29 @@ def notarize(path: Path) -> Path | None:
 
 
 def build_bundle(match: dict[str, Any]) -> Path:
-    """Zip the evidence for one finding (rebuilds the report each time)."""
-    target_dir = paths.verified_evidence_dir() / f"match_{int(match['id'])}"
-    if not target_dir.exists():
-        locked = lock_verified_evidence(match)
-        target_dir = paths.verified_evidence_dir() / f"match_{int(locked['id'])}"
+    """Zip the evidence for one finding (rebuilds the report each time).
 
+    A pack can be downloaded at any time — a parent may want to show it to a
+    school before deciding anything. Only a finding the parent marked as a leak
+    is copied into the locked ``verified`` folder; downloading never changes the
+    review status by itself.
+    """
     fresh = database.get_match(int(match["id"])) or match
+    locked = fresh.get("status") == "verified"
+    if locked:
+        target_dir = paths.verified_evidence_dir() / f"match_{int(fresh['id'])}"
+        if not target_dir.exists():
+            locked_match = lock_verified_evidence(fresh)
+            target_dir = paths.verified_evidence_dir() / f"match_{int(locked_match['id'])}"
+    else:
+        target_dir = paths.bundle_dir() / "work" / f"match_{int(fresh['id'])}"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        _copy_if_exists(fresh.get("screenshot_rel"), target_dir / "screenshot.png")
+        _copy_if_exists(fresh.get("snapshot_rel"), target_dir / "page_snapshot.html")
+        _copy_if_exists(fresh.get("image_rel"), target_dir / "matched_image.jpg")
+        reference = reference_path(fresh)
+        if reference is not None:
+            _copy_if_exists(paths.to_rel(reference), target_dir / "reference_photo.jpg")
     (target_dir / "metadata.json").write_text(
         json.dumps(build_metadata(fresh), indent=2), encoding="utf-8"
     )
@@ -470,12 +560,31 @@ def build_bundle(match: dict[str, Any]) -> Path:
             if file.is_file():
                 archive.write(file, arcname=str(file.relative_to(bag_root.parent)))
     database.update_match(int(match["id"]), bundle_rel=paths.to_rel(bundle_path))
+    if not locked:
+        shutil.rmtree(target_dir, ignore_errors=True)
 
     if database.get_settings().get("notarize_bundles"):
         proof = notarize(bundle_path)
         if proof is not None:
             database.update_match(int(match["id"]), ots_rel=paths.to_rel(proof))
     return bundle_path
+
+
+def clear_pending_findings() -> int:
+    """Start a new search from a blank list.
+
+    Pending findings belong to the previous search and would only clutter the
+    new one, so they go — with their evidence copies, which are still in
+    ``evidence/pending``. Verified leaks keep their locked evidence and false
+    positives stay in the ignore list, because the parent made a decision on
+    those.
+    """
+    removed = 0
+    for match in database.list_matches(status="pending"):
+        remove_evidence(match)
+        if database.delete_match(int(match["id"])):
+            removed += 1
+    return removed
 
 
 def remove_evidence(match: dict[str, Any]) -> None:

@@ -133,7 +133,7 @@ def _probe_page(
 
 
 def _verdict(
-    platform: platforms.Platform, results: list[dict[str, Any]], own_session: bool
+    platform: platforms.Platform, results: list[dict[str, Any]]
 ) -> tuple[str, str]:
     best = max(
         results, key=lambda item: (item["images"], -item["login_wall"]), default=None
@@ -149,16 +149,10 @@ def _verdict(
             )
         return "public", message
     if any(item["login_wall"] for item in results):
-        if own_session:
-            return (
-                "session",
-                f"{platform.name} blocked the anonymous views. Your saved session is "
-                "enabled — run a scan to use it.",
-            )
         return (
             "blocked",
-            f"{platform.name} only shows a login wall. Enable “Use my own browser "
-            "session” in the Scan tab (or paste the image URL directly) to scan it.",
+            f"{platform.name} only shows a login wall to anonymous visitors. KidGuard "
+            "never signs in, so paste a public post link or a direct image URL instead.",
         )
     return (
         "empty",
@@ -174,10 +168,10 @@ def probe(url: str, settings: dict[str, Any]) -> dict[str, Any]:
     attempts = platforms.plan(url)[:3]
     started = time.time()
     results: list[dict[str, Any]] = []
-    session: dict[str, Any] = {"mode": "anonymous"}
+    browser_info: dict[str, Any] = {"mode": "anonymous"}
     try:
         with sync_playwright() as playwright:
-            browser, context, session = browser_module.build_context(
+            browser, context, browser_info = browser_module.build_context(
                 playwright, settings
             )
             try:
@@ -202,23 +196,21 @@ def probe(url: str, settings: dict[str, Any]) -> dict[str, Any]:
             "attempts": results,
             "verdict": "error",
             "message": f"Could not open a local browser: {type(exc).__name__}: {exc}",
-            "session": session,
+            "browser": browser_info,
             "seconds": round(time.time() - started, 1),
         }
 
-    verdict, message = _verdict(
-        platform, results, bool(settings.get("use_own_session"))
-    )
+    verdict, message = _verdict(platform, results)
     return {
         "platform": {
             "key": platform.key,
             "name": platform.name,
             "coverage": platform.coverage,
-            "login_hint": platform.login_hint,
+            "public_hint": platform.public_hint,
         },
         "attempts": results,
         "verdict": verdict,
         "message": message,
-        "session": session,
+        "browser": browser_info,
         "seconds": round(time.time() - started, 1),
     }

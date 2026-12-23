@@ -125,7 +125,7 @@ def test_vault_upload_detects_faces_and_rejects_duplicates(client, face_a):
     assert unsupported is not None
 
 
-def test_vault_images_and_reverse_search(client, face_a):
+def test_vault_images_are_served_locally(client, face_a):
     photo = _upload(client, face_a).json()["vault"][0]
     thumb = client.get(f"/api/vault/{photo['id']}/image?variant=thumb")
     assert thumb.status_code == 200 and thumb.headers["content-type"] == "image/jpeg"
@@ -134,10 +134,9 @@ def test_vault_images_and_reverse_search(client, face_a):
     assert full.status_code == 200 and len(full.content) > len(thumb.content)
     assert client.get("/api/vault/9999/image").status_code == 404
 
-    search = client.get(f"/api/vault/{photo['id']}/reverse-search").json()
-    engine_ids = {engine["id"] for engine in search["engines"]}
-    assert {"google_lens", "yandex", "bing", "tineye", "duckduckgo"} <= engine_ids
-    assert all(engine["url"].startswith("https://") for engine in search["engines"])
+    # There is no reverse-image-search route: it would mean sending the child's
+    # photo to Google or Yandex, which this app never does.
+    assert client.get(f"/api/vault/{photo['id']}/reverse-search").status_code == 404
 
 
 def test_vault_folder_import(client, tmp_path, face_a, face_b):
@@ -279,9 +278,17 @@ def test_full_scan_review_and_evidence_bundle(client, matching_site, face_a):
     assert "data:image/jpeg;base64," in saved_page
     assert 'src="leak.jpg"' not in saved_page
 
-    # The bundle is a legal-style artifact: only available once a human verifies it.
+    # A proof pack can be downloaded before the parent decides anything, and
+    # downloading it must not silently change the review status.
     pending_bundle = client.get(f"/api/matches/{match['id']}/evidence?kind=bundle")
-    assert pending_bundle.status_code == 409
+    assert pending_bundle.status_code == 200
+    bag = f"KIDGUARD-MATCH-{match['id']:06d}"
+    with zipfile.ZipFile(io.BytesIO(pending_bundle.content)) as archive:
+        assert f"{bag}/data/SUMMARY.txt" in archive.namelist()
+        summary = archive.read(f"{bag}/data/SUMMARY.txt").decode()
+    assert "WHO" in summary and "WHERE" in summary and "WHY IT MATCHED" in summary
+    assert client.get(f"/api/matches/{match['id']}").json()["match"]["status"] == "pending"
+    assert not (paths.verified_evidence_dir() / f"match_{match['id']}").exists()
 
     report = client.get(f"/api/matches/{match['id']}/report").json()
     assert report["metadata"]["case_id"] == f"KIDGUARD-MATCH-{match['id']:06d}"
@@ -543,50 +550,25 @@ def test_sites_payload_carries_how_far_each_walk_reached(client):
     assert "300 posts of ~364" in row["status_detail"]
 
 
-def test_reset_session_forgets_profile_cookies_and_the_linked_file(client):
-    import browser
-    import paths
+def test_there_is_no_login_surface_at_all(client):
+    """The zero-login promise, asserted: every login/session route is gone."""
+    for method, path in (
+        ("get", "/api/session"),
+        ("delete", "/api/session"),
+        ("put", "/api/session/cookies"),
+        ("post", "/api/session/login"),
+        ("get", "/api/bookmarklet"),
+        ("post", "/api/ingest"),
+        ("post", "/api/ingest/upload"),
+        ("post", "/api/ingest/archive"),
+        ("post", "/api/discover"),
+    ):
+        response = getattr(client, method)(path)
+        assert response.status_code in {404, 405}, f"{method.upper()} {path} still answers"
 
-    profile = paths.session_dir().parent / "browser_profile"
-    profile.mkdir(parents=True, exist_ok=True)
-    (profile / "Cookies").write_text("session")
-    linked = paths.data_dir() / "my_cookies.txt"
-    linked.write_text("# Netscape HTTP Cookie File\n")
-    browser.write_netscape_cookies(
-        [
-            {
-                "name": "sessionid",
-                "value": "abc",
-                "domain": ".instagram.com",
-                "path": "/",
-            }
-        ],
-        browser.exported_cookies_file(),
-    )
-    client.put("/api/settings", json={"use_own_session": True})
-    client.put("/api/session/cookies", json={"path": str(linked)})
-    before = client.get("/api/session").json()
-    assert before["profile_exists"] is True
-    assert before["exported_cookies"]
-    assert before["cookies_file"] == str(linked)
-
-    body = client.delete("/api/session").json()
-
-    assert body["cleared"] is True
-    session = body["session"]
-    assert session["profile_exists"] is False
-    assert session["use_own_session"] is False
-    assert session["cookies_file"] is None
-    assert session["exported_cookies"] is None
-    assert linked.exists(), "the parent's own export is never deleted"
-
-
-def test_reset_session_on_a_clean_install_says_there_was_nothing_to_delete(client):
-    body = client.delete("/api/session").json()
-
-    assert body["cleared"] is False
-    assert body["session"]["profile_exists"] is False
-    assert body["session"]["use_own_session"] is False
+    settings = client.get("/api/settings").json()
+    for key in ("use_own_session", "session_headful", "session_cookies_file"):
+        assert key not in settings
 
 
 def test_switching_face_engine_rebuilds_the_vault(client, face_a, opencv_faces):

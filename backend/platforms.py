@@ -39,7 +39,7 @@ class Platform:
     name: str
     hosts: tuple[str, ...]
     coverage: str
-    login_hint: str
+    public_hint: str
     plan: Callable[[str], list[Attempt]]
     api_patterns: tuple[str, ...] = ()
     html_extractor: str = "generic"
@@ -637,11 +637,10 @@ PLATFORMS: dict[str, Platform] = {
         hosts=("facebook.com", "fb.com", "fb.watch"),
         coverage=(
             "Public Pages and posts are read through Facebook's own public page/post "
-            "plugin (no login) and, when your own session is on, the whole photo feed "
-            "is walked album by album. Private groups and friends-only timelines stay "
-            "unreadable without that session."
+            "plugin and the public photo grid. Private groups and friends-only "
+            "timelines stay unreadable, because KidGuard never signs in."
         ),
-        login_hint="Facebook usually requires a login for full feeds.",
+        public_hint="Visitors see a few pictures; the rest of the timeline sits behind a login.",
         plan=_facebook_plan,
         api_patterns=("graph.facebook.com",),
         html_extractor="facebook",
@@ -652,10 +651,10 @@ PLATFORMS: dict[str, Platform] = {
         hosts=("instagram.com", "instagr.am"),
         coverage=(
             "Instagram serves almost nothing to anonymous visitors: the public embed "
-            "shows a stub grid. With your own session on, the whole profile feed is "
-            "walked post by post, so the count is the profile, not one screen."
+            "shows a stub grid and profiles show a login page. Post embeds still "
+            "yield the post's own pictures."
         ),
-        login_hint="Instagram requires a logged-in session for profile grids.",
+        public_hint="Visitors get a login page for profile grids; post embeds stay readable.",
         plan=_instagram_plan,
         api_patterns=("i.instagram.com/api", "instagram.com/graphql"),
         html_extractor="instagram",
@@ -669,7 +668,7 @@ PLATFORMS: dict[str, Platform] = {
             "video cover is checked with its post URL — not just the videos that fit on "
             "the first screen."
         ),
-        login_hint="",
+        public_hint="",
         plan=_tiktok_plan,
         api_patterns=(
             "tiktok.com/api/post/item_list",
@@ -685,7 +684,7 @@ PLATFORMS: dict[str, Platform] = {
             "X shows only a login wall to anonymous visitors. Use your own browser "
             "session, or paste the image URL you already see in your browser."
         ),
-        login_hint="X requires a logged-in session.",
+        public_hint="Visitors get a login page; only public previews are readable.",
         plan=_generic_plan,
         html_extractor="twitter",
     ),
@@ -698,7 +697,7 @@ PLATFORMS: dict[str, Platform] = {
             "views, so a scan reads far past the first page; galleries and previews are "
             "matched from there."
         ),
-        login_hint="",
+        public_hint="",
         plan=_reddit_plan,
         html_extractor="reddit",
     ),
@@ -710,7 +709,7 @@ PLATFORMS: dict[str, Platform] = {
             "Public boards are walked pin by pin (300 per scan by default, continuing "
             "where the last scan stopped), and full-size originals are matched directly."
         ),
-        login_hint="",
+        public_hint="",
         plan=_generic_plan,
         html_extractor="pinterest",
     ),
@@ -719,7 +718,7 @@ PLATFORMS: dict[str, Platform] = {
         name="YouTube",
         hosts=("youtube.com", "youtu.be"),
         coverage="Channel pages and video thumbnails are public and matched from the page itself.",
-        login_hint="",
+        public_hint="",
         plan=_youtube_plan,
         html_extractor="youtube",
     ),
@@ -732,7 +731,7 @@ PLATFORMS: dict[str, Platform] = {
             "Threads serves a public profile grid to anonymous visitors; Facebook posts "
             "are read through the Facebook adapter."
         ),
-        login_hint="Threads shows a login banner, but public profile grids stay readable.",
+        public_hint="A login banner appears, but public profile grids stay readable.",
         plan=_generic_plan,
         html_extractor="generic",
     ),
@@ -745,7 +744,7 @@ PLATFORMS: dict[str, Platform] = {
             "read them, and that is by design. Public channel links (whatsapp.com/channel/…) "
             "are readable and are checked when you paste one."
         ),
-        login_hint="WhatsApp has no public feed; only public channel links can be read.",
+        public_hint="No public feed exists; only public channel links can be read.",
         plan=_generic_plan,
         html_extractor="generic",
     ),
@@ -770,7 +769,7 @@ PLATFORMS: dict[str, Platform] = {
             "Ordinary public websites are read directly: the page, its lazy-loaded images, "
             "CSS backgrounds and social preview images are all scanned."
         ),
-        login_hint="",
+        public_hint="",
         plan=_generic_plan,
         html_extractor="generic",
     ),
@@ -779,7 +778,7 @@ PLATFORMS: dict[str, Platform] = {
         name="Public website",
         hosts=(),
         coverage="Any public page is opened in the local browser and every visible image is compared.",
-        login_hint="",
+        public_hint="",
         plan=_generic_plan,
         html_extractor="generic",
     ),
@@ -894,7 +893,7 @@ def catalogue() -> list[dict[str, object]]:
             "name": platform.name,
             "hosts": list(platform.hosts),
             "coverage": platform.coverage,
-            "login_hint": platform.login_hint,
+            "public_hint": platform.public_hint,
         }
         for platform in PLATFORMS.values()
     ]

@@ -96,10 +96,9 @@ export default function MatchReviewTable({ onChanged, highlightId, embedded = fa
     if (!lastScan || !lastScan.login_walls) return null;
     const pictures = lastScan.images_scanned || 0;
     return (
-      `The last scan checked ${pictures} picture${pictures === 1 ? "" : "s"}, but ` +
-      "Facebook and Instagram only show visitors part of a profile. The rest " +
-      "sits behind a login, so a photo there stays invisible until you scan " +
-      "with your own account."
+      `The last scan compared ${pictures} picture${pictures === 1 ? "" : "s"}, but ` +
+      "some pages only show a public preview — the rest sits behind a login " +
+      "that KidGuard never uses. Paste a public post link to check it directly."
     );
   }, [lastScan]);
 
@@ -237,34 +236,37 @@ export default function MatchReviewTable({ onChanged, highlightId, embedded = fa
     }
   };
 
+  const heading = (
+    <SectionHeading
+      eyebrow="Proof"
+      title="Verify what was found"
+      description="Every finding shows who posted it, where it lives, and exactly why it matched. You make the final call."
+      action={
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone="amber" icon="clock">{counts.pending} pending</Badge>
+          <Badge tone="alert" icon="flag">{counts.verified} verified</Badge>
+          <Button size="sm" variant="secondary" icon="radar" onClick={load}>
+            Refresh
+          </Button>
+          {counts.all ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon="trash"
+              onClick={() => setClearOpen(true)}
+              title="Remove every finding and start with an empty list"
+            >
+              Clear findings
+            </Button>
+          ) : null}
+        </div>
+      }
+    />
+  );
+
   return (
     <div className="space-y-6">
-      <SectionHeading
-        eyebrow={embedded ? undefined : "Proof"}
-        title={embedded ? "Findings" : "Verify what was found"}
-        description="Every finding shows who posted it, where it lives, and exactly why it matched. You make the final call."
-        action={
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge tone="amber" icon="clock">{counts.pending} pending</Badge>
-            <Badge tone="alert" icon="flag">{counts.verified} verified</Badge>
-            <Button size="sm" variant="secondary" icon="radar" onClick={load}>
-              Refresh
-            </Button>
-            {counts.all ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                icon="trash"
-                onClick={() => setClearOpen(true)}
-                title="Remove every finding and start with an empty list"
-              >
-                Clear findings
-              </Button>
-            ) : null}
-          </div>
-        }
-      />
-
+      {embedded ? null : heading}
       <Modal
         open={clearOpen}
         onClose={() => (clearBusy ? null : setClearOpen(false))}
@@ -302,12 +304,12 @@ export default function MatchReviewTable({ onChanged, highlightId, embedded = fa
           <Button
             size="sm"
             variant="secondary"
-            icon="radar"
+            icon="link"
             onClick={() => {
-              window.location.hash = "#scan";
+              window.location.hash = "#watchlist";
             }}
           >
-            Scan with my account
+            Check a public link
           </Button>
         </div>
       ) : null}
@@ -517,9 +519,12 @@ const PLATFORM_LABEL = {
 };
 
 const DISCOVERY_LABEL = {
-  lens: "Google Lens",
-  yandex: "Yandex",
   expand: "site expansion",
+  keywords: "word search",
+  // Rows written before the app stopped doing reverse-image search keep their
+  // provenance, in plain words instead of a provider name.
+  lens: "an image search an older version ran",
+  yandex: "an image search an older version ran",
 };
 
 /* A score alone is not a decision: the tier says how much to trust it, and the

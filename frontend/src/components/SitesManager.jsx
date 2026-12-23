@@ -62,7 +62,7 @@ function SiteRow({ site, busy, onToggle, onRemove }) {
         </p>
         <p className="truncate text-xs text-ink-faint">
           {site.kind === "internet"
-            ? "Google Lens and Yandex, for the whole open web"
+            ? "The words you typed and the links you saved, across the open web"
             : site.host || site.url}
         </p>
       </div>
@@ -115,7 +115,6 @@ function coverageText(site) {
 export default function SitesManager() {
   const toast = useToast();
   const [sites, setSites] = useState([]);
-  const [consent, setConsent] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [name, setName] = useState("");
@@ -126,7 +125,6 @@ export default function SitesManager() {
     try {
       const body = await api.get("/api/sites");
       setSites(body.sites || []);
-      setConsent(Boolean(body.consent));
     } catch (error) {
       toast.push(error.message, "error");
     } finally {
@@ -259,7 +257,7 @@ export default function SitesManager() {
       <SectionHeading
         eyebrow="Settings"
         title="Sites we check"
-        description="Every place KidGuard can look, in one list. Anything switched on is checked when you press “Scan the internet”; switch a site off to leave it alone. All of them are on to begin with."
+        description="Every place KidGuard can look, in one list. Anything switched on is checked when you press “Scan now”; switch a site off to leave it alone. All of them are on to begin with."
         action={
           <div className="flex flex-wrap items-center gap-1.5">
             <Button
@@ -419,19 +417,17 @@ export default function SitesManager() {
           </li>
           <li>
             <span className="font-semibold text-ink">Login wall</span> — the
-            public view was blocked. Your own saved session (More options →
-            Watchlist scan) can get further.
+            public view was blocked. KidGuard never signs in, so the scan stays
+            partial and says so.
           </li>
           <li>
             <span className="font-semibold text-ink">Not checked yet</span> —
             run a search to test it.
           </li>
           <li>
-            <span className="font-semibold text-ink">
-              Needs your permission
-            </span>{" "}
-            — the Internet row sends the photo to Google Lens and Yandex.
-            Nothing is uploaded until you allow it in the search step.
+            <span className="font-semibold text-ink">Ready</span> — the open
+            Internet row: searched by the words you typed and the links you
+            saved. No photo is ever uploaded.
           </li>
         </ul>
         <p className="text-[11px] leading-snug text-ink-faint">
@@ -440,13 +436,6 @@ export default function SitesManager() {
           computer — the sites are opened, the photos are compared locally, and
           nothing about your child is uploaded.
         </p>
-        {!consent ? (
-          <p className="text-[11px] leading-snug text-amber">
-            Photo upload to the image search engines is currently off, so the
-            Internet row will only check pages it can reach without sending your
-            photo anywhere.
-          </p>
-        ) : null}
       </Card>
     </div>
   );

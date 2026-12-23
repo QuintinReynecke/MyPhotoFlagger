@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import deepwalk
 import pytest
 
@@ -26,13 +24,16 @@ def test_can_walk_covers_the_platforms_with_feed_endpoints():
     assert not deepwalk.can_walk("https://example.com/gallery")
 
 
-def test_instagram_without_a_session_says_so_instead_of_returning_nothing():
-    result = deepwalk.walk(
-        "https://www.instagram.com/natgeo/", platform_key="instagram", cookies=None
+def test_instagram_login_wall_is_reported_as_a_partial_look(monkeypatch):
+    monkeypatch.setattr(
+        deepwalk,
+        "_gallery_dl_items",
+        lambda *a, **k: ([], "[instagram][warning] Login required to view this"),
     )
-    assert result.needs_session
+    result = deepwalk.walk("https://www.instagram.com/natgeo/", platform_key="instagram")
+    assert result.login_wall
     assert result.count == 0
-    assert "own browser session" in result.summary()
+    assert "login" in result.summary().lower()
 
 
 def test_unsupported_platform_reports_the_page_scan_still_runs():
@@ -152,12 +153,11 @@ def test_unsigned_session_is_reported_as_such_not_as_an_empty_feed(monkeypatch):
         "instagram",
         limit=10,
         offset=0,
-        cookies=Path("/tmp/whatever-cookies.txt"),
     )
 
-    assert result.needs_session
+    assert result.login_wall
     assert result.count == 0
-    assert "Sign in again" in result.summary()
+    assert "asked for a login" in result.summary()
 
 
 def test_feed_without_posts_says_to_check_the_link(monkeypatch):
@@ -167,10 +167,9 @@ def test_feed_without_posts_says_to_check_the_link(monkeypatch):
         "instagram",
         limit=10,
         offset=0,
-        cookies=Path("/tmp/whatever-cookies.txt"),
     )
 
-    assert result.needs_session
+    assert result.login_wall
     assert "check the link" in result.summary()
 
 
@@ -180,7 +179,6 @@ def test_live_gallery_dl_engine_returns_images():
         "https://safebooru.org/index.php?page=post&s=list&tags=cat",
         first=1,
         last=5,
-        cookies=None,
         delay=0.2,
     )
     assert len(rows) >= 3, "the image-first engine must parse real output"

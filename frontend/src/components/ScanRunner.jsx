@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { api, formatDateTime, relativeTime } from "../api";
-import AccessPanel from "./AccessPanel";
 import AccuracyPanel from "./AccuracyPanel";
 import SourceHealth from "./SourceHealth";
 import {
@@ -60,8 +59,6 @@ export default function ScanRunner({
   health,
   onScanQueued,
   onScanFinished,
-  onMatchFound,
-  onOpenCapture,
 }) {
   const toast = useToast();
   const [status, setStatus] = useState(null);
@@ -69,7 +66,6 @@ export default function ScanRunner({
   const [starting, setStarting] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
-  const [session, setSession] = useState(null);
   const [oneOff, setOneOff] = useState({ label: "", url: "" });
   const previousRunning = useRef(false);
   const logRef = useRef(null);
@@ -102,13 +98,6 @@ export default function ScanRunner({
       if (timer) window.clearTimeout(timer);
     };
   }, [onScanFinished]);
-
-  useEffect(() => {
-    api
-      .get("/api/session")
-      .then(setSession)
-      .catch(() => setSession(null));
-  }, []);
 
   useEffect(() => {
     api
@@ -145,21 +134,6 @@ export default function ScanRunner({
       previousRunning.current = false;
     } finally {
       setStarting(false);
-    }
-  };
-
-  const resetSession = async () => {
-    try {
-      const body = await api.delete("/api/session");
-      setSession(body.session);
-      toast.push(
-        body.cleared
-          ? "Session reset — saved login deleted. Scans are public-only again."
-          : "Nothing was saved, so scans are already public-only.",
-        "success",
-      );
-    } catch (error) {
-      toast.push(error.message, "error");
     }
   };
 
@@ -205,11 +179,6 @@ export default function ScanRunner({
   };
 
   const faceEngine = health?.engine?.face;
-  const sessionActive = Boolean(
-    session?.use_own_session ||
-    session?.cookies_file ||
-    session?.profile_exists,
-  );
   const pagesTotal = status?.pages_total || 0;
   const progress = pagesTotal
     ? Math.min(100, Math.round(((status?.pages_done || 0) / pagesTotal) * 100))
@@ -258,21 +227,9 @@ export default function ScanRunner({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Badge
-              tone={sessionActive ? "brand" : "good"}
-              icon={sessionActive ? "user" : "globe"}
-            >
-              {sessionActive ? "Using your saved session" : "Public only"}
+            <Badge tone="good" icon="globe">
+              Public pages only
             </Badge>
-            <Button
-              variant="ghost"
-              size="sm"
-              icon="trash"
-              onClick={resetSession}
-              title="Deletes the saved login from this computer and scans public content again."
-            >
-              Reset session
-            </Button>
             {running ? (
               <Button variant="danger" icon="stop" onClick={stopScan}>
                 Stop scan
@@ -318,17 +275,12 @@ export default function ScanRunner({
                 tone={status?.login_walls ? "amber" : undefined}
               />
             </div>
-            {status?.login_walls && onOpenCapture ? (
-              <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber/30 bg-amber-soft/50 px-3 py-2">
-                <p className="flex-1 text-[11px] text-amber">
-                  {status.login_walls} site(s) showed only their public part because
-                  nobody was signed in. You can read those pages yourself without
-                  giving KidGuard your password.
-                </p>
-                <Button size="sm" variant="secondary" icon="lock" onClick={onOpenCapture}>
-                  Read them from my browser
-                </Button>
-              </div>
+            {status?.login_walls ? (
+              <p className="mt-2 rounded-lg border border-amber/30 bg-amber-soft/50 px-3 py-2 text-[11px] text-amber">
+                {status.login_walls} site(s) showed a login wall, so only their
+                public part was checked. KidGuard never signs in — paste a public
+                post link to check it directly.
+              </p>
             ) : null}
             {status?.coverage ? (
               <p className="mt-2 text-[11px] text-ink-faint">
@@ -555,7 +507,7 @@ export default function ScanRunner({
         </Card>
       </div>
 
-      <AccessPanel onFound={onMatchFound} />
+
 
       <AccuracyPanel />
 
@@ -610,11 +562,10 @@ export default function ScanRunner({
                     Whole-feed walk
                   </p>
                   <p className="mt-1 text-xs leading-snug text-ink-soft">
-                    Reads the profile the way the site's own app does, so a scan
-                    reaches far past the first screen. Works anonymously on
-                    TikTok, Pinterest and Reddit; Instagram and Facebook need an
-                    optional login you already have. Each scan continues where
-                    the last one stopped.
+                    Reads the public feed far past the first screen, always
+                    without signing in. Works best on TikTok, Pinterest and
+                    Reddit; Instagram and Facebook show only their public preview.
+                    Each scan continues where the last one stopped.
                   </p>
                 </div>
                 <Switch

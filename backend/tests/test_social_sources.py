@@ -186,7 +186,7 @@ def test_fully_blocked_page_reports_login_wall(social_site, vaulted_child):
 
     stored = database.get_watchlist_entry(entry["id"])
     assert runner.outcome.matches_found == 0
-    assert stored["last_scan_status"] == "blocked_auth"
+    assert stored["last_scan_status"] == "login_wall"
     assert "Login wall encountered - partial scan" in stored["last_scan_message"]
 
 
@@ -194,9 +194,9 @@ def test_platform_catalogue_endpoint(client):
     body = client.get("/api/platforms").json()
     keys = {item["key"] for item in body["platforms"]}
     assert {"facebook", "instagram", "tiktok", "reddit", "pinterest", "youtube"} <= keys
-    assert body["session"]["use_own_session"] is False
+    assert "session" not in body, "there is no login state to report"
     instagram = next(item for item in body["platforms"] if item["key"] == "instagram")
-    assert "session" in instagram["login_hint"].lower()
+    assert "login" in instagram["public_hint"].lower()
 
 
 def test_watchlist_stores_the_detected_platform(client):
@@ -219,7 +219,7 @@ def test_access_probe_reports_reachable_images(client, social_site):
     body = response.json()
     assert body["verdict"] == "public"
     assert body["attempts"][0]["images"] >= 1
-    assert body["session"]["mode"] == "anonymous"
+    assert body["browser"]["mode"] == "anonymous"
 
 
 def test_manual_image_scan_creates_a_finding(client, social_site, vaulted_child):
@@ -264,28 +264,3 @@ def test_manual_image_scan_needs_a_vault_photo(client, social_site):
     )
     assert response.status_code == 400
     assert "reference photo" in response.json()["detail"]
-
-
-def test_session_endpoints(client, tmp_path):
-    status = client.get("/api/session").json()
-    assert status["use_own_session"] is False
-    assert status["profile_exists"] is False
-
-    missing = client.put(
-        "/api/session/cookies", json={"path": str(tmp_path / "nope.txt")}
-    )
-    assert missing.status_code == 400
-
-    cookie_file = tmp_path / "cookies.txt"
-    cookie_file.write_text(
-        "# Netscape HTTP Cookie File\n"
-        ".instagram.com\tTRUE\t/\tTRUE\t1999999999\tsessionid\tdemo123\n",
-        encoding="utf-8",
-    )
-    saved = client.put("/api/session/cookies", json={"path": str(cookie_file)})
-    assert saved.status_code == 200
-    assert saved.json()["session"]["cookies_file"].endswith("cookies.txt")
-
-    cleared = client.delete("/api/session")
-    assert cleared.status_code == 200
-    assert cleared.json()["session"]["use_own_session"] is False

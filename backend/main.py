@@ -19,31 +19,21 @@ import browser as browser_module
 import database
 import discovery as discovery_module
 import evidence
-import ingest as ingest_module
 import models
 import paths
 import platforms
 import probe as probe_module
+import scan_all as scan_all_module
 import scanner as scanner_module
 import scheduler as scheduler_module
 import self_test
-import session as session_module
 import sources
 import text_pivot
 import vision_engine
-from fastapi import (
-    Body,
-    FastAPI,
-    File,
-    Form,
-    HTTPException,
-    Query,
-    Request,
-    UploadFile,
-)
+from fastapi import Body, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
@@ -165,7 +155,7 @@ class ScanManager:
                 "login_walls": 0,
                 "current_label": "",
                 "current_url": "",
-                "message": f"Scanning {len(entries)} page(s)…",
+                "message": f"Opening {discovery_module.plural(len(entries), 'page')}…",
             }
             self._scanner = Scanner(
                 settings=settings,
@@ -184,6 +174,15 @@ class ScanManager:
         self._thread.start()
         return scan_id
 
+    @staticmethod
+    def _summary(outcome: Any) -> str:
+        plural = discovery_module.plural
+        return (
+            f"Checked {plural(outcome.images_scanned, 'picture')} on "
+            f"{plural(outcome.pages_scanned, 'page')} — "
+            f"{plural(outcome.matches_found, 'match')} found."
+        )
+
     def _worker(
         self, scan_id: int, entries: list[dict[str, Any]], scanner: Scanner
     ) -> None:
@@ -192,21 +191,23 @@ class ScanManager:
         try:
             outcome = scanner.run(entries)
             status = outcome.status
-            message = outcome.message or (
-                f"Scanned {outcome.images_scanned} images across {outcome.pages_scanned} page(s) — "
-                f"{outcome.matches_found} match(es) found."
-            )
+            message = outcome.message or self._summary(outcome)
+            if status == "stopped":
+                message = f"Scan stopped by you. {message}"
         except Exception as exc:  # pragma: no cover - defensive
-            status = "error"
-            message = f"Scan failed: {type(exc).__name__}: {exc}"
-            self.add_log("error", message)
+            # A stop is the parent's decision, not a failure.
+            if self._stop.is_set() or type(exc).__name__ == "ScanStopped":
+                status = "stopped"
+                message = "Scan stopped by you."
+                self.add_log("info", message)
+            else:
+                status = "error"
+                message = f"Scan failed: {type(exc).__name__}: {exc}"
+                self.add_log("error", message)
         finally:
             outcome = scanner.outcome
             if status == "completed":
-                message = message or (
-                    f"Scanned {outcome.images_scanned} images across {outcome.pages_scanned} page(s) — "
-                    f"{outcome.matches_found} match(es) found."
-                )
+                message = message or self._summary(outcome)
             database.finish_scan(
                 scan_id,
                 status=status,
@@ -223,10 +224,9 @@ class ScanManager:
                 state = {
                     "complete": "finished",
                     "partial": "finished",
-                    "blocked_auth": "finished",
+                    "login_wall": "finished",
                     "blocked_robots": "finished",
                     "empty": "finished",
-                    "browser_assisted": "finished",
                     "completed": "finished",
                     "stopped": "stopped",
                     "error": "error",
@@ -300,8 +300,6 @@ def backfill_vault_index() -> dict[str, int]:
 async def lifespan(_: FastAPI):
     database.init_db()
     database.mark_interrupted_scans()
-    # Uploads only ever live for one search: a restart is the end of the session.
-    session_module.purge_uploads()
     threading.Thread(
         target=vision_engine.warm_up, name="kidguard-warmup", daemon=True
     ).start()
@@ -327,28 +325,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-
-# The bookmarklet posts from whatever page the parent is on, so the ingest
-# routes answer preflights from any origin. The per-install bearer token, not the
-# origin, is what authorises a capture — and only this machine may connect.
-_INGEST_CORS = {
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Headers": "authorization, content-type, x-kidguard-token",
-    "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
-    "Access-Control-Max-Age": "600",
-}
-
-
-@app.middleware("http")
-async def ingest_cors(request: Request, call_next: Any) -> Response:
-    if not request.url.path.startswith("/api/ingest/"):
-        return await call_next(request)
-    if request.method == "OPTIONS":
-        return Response(status_code=204, headers=_INGEST_CORS)
-    response = await call_next(request)
-    response.headers.update(_INGEST_CORS)
-    return response
 
 
 # --------------------------------------------------------------------------- #
@@ -401,12 +377,8 @@ class SettingsPatch(BaseModel):
     deep_walk_limit: int | None = None
     page_delay_min: float | None = None
     page_delay_max: float | None = None
-    use_own_session: bool | None = None
-    session_headful: bool | None = None
-    session_cookies_file: str | None = None
     use_visual_leads: bool | None = None
     visual_similarity_threshold: float | None = None
-    allow_photo_upload_for_search: bool | None = None
     discovery_max_pages: int | None = None
     discovery_max_candidates: int | None = None
     robots_policy: str | None = None
@@ -424,8 +396,13 @@ class ImageScanRequest(BaseModel):
     label: str | None = Field(default=None, max_length=120)
 
 
-class CookieFilePayload(BaseModel):
-    path: str = Field(default="", max_length=2048)
+class ScanAllRequest(BaseModel):
+    url: str | None = Field(default=None, max_length=2048)
+    keywords: str | None = Field(default=None, max_length=400)
+
+
+class KeywordsPayload(BaseModel):
+    keywords: str = Field(default="", max_length=400)
 
 
 class MatchReview(BaseModel):
@@ -443,12 +420,6 @@ class BulkReview(BaseModel):
 
 class BulkExport(BaseModel):
     ids: list[int] = Field(min_length=1, max_length=200)
-
-
-class DiscoverRequest(BaseModel):
-    photo_ids: list[int] | None = None
-    engines: list[str] | None = None
-    seed_urls: list[str] | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -473,20 +444,10 @@ def _safe_filename(name: str) -> str:
     return cleaned[-80:]
 
 
-def _ingest_photo(
-    source: Path, original_name: str, *, ephemeral: bool = False
-) -> dict[str, Any]:
-    """Validate, normalize (strips EXIF), hash and embed a reference photo.
-
-    Ephemeral photos are the ones a quick scan uses and then deletes.
-    """
+def _ingest_photo(source: Path, original_name: str) -> dict[str, Any]:
+    """Validate, normalize (strips EXIF), hash and embed a reference photo."""
     photo_hash = vision_engine.compute_phash(vision_engine.load_image(source))
-    # A session upload is only a duplicate of another session upload: the same
-    # picture may legitimately live in the long-term vault at the same time.
-    existing = database.find_vault_photo_by_hash(
-        vision_engine.phash_to_hex(photo_hash),
-        ephemeral=True if ephemeral else None,
-    )
+    existing = database.find_vault_photo_by_hash(vision_engine.phash_to_hex(photo_hash))
     if existing:
         return {
             "added": False,
@@ -497,13 +458,12 @@ def _ingest_photo(
 
     stored_name = f"{uuid.uuid4().hex[:10]}_{_safe_filename(original_name)}"
     stored_name = str(Path(stored_name).with_suffix(".jpg"))
-    folder = paths.session_dir() if ephemeral else paths.vault_dir()
+    folder = paths.vault_dir()
     destination = folder / stored_name
     image = vision_engine.normalize_image(source, destination)
     analysis = vision_engine.analyze_image(destination, max_faces=10)
     record = database.add_vault_photo(
         filename=original_name,
-        ephemeral=ephemeral,
         rel_path=paths.to_rel(destination),
         phash=analysis.phash_hex,
         width=analysis.width,
@@ -612,7 +572,6 @@ def health() -> dict[str, Any]:
         "platforms": len(platforms.PLATFORMS),
         "visual_pack": models.visual_available(),
         "sources": database.source_health(),
-        "session": browser_module.session_status(database.get_settings()),
         "chromium": browser_module.chromium_status(),
     }
 
@@ -654,13 +613,11 @@ def list_vault() -> dict[str, Any]:
 
 @app.post("/api/vault/upload")
 async def upload_photos(files: list[UploadFile] = File(...)) -> dict[str, Any]:
-    results = await _store_uploads(files, ephemeral=False)
+    results = await _store_uploads(files)
     return {"results": results, "vault": database.list_vault_photos()}
 
 
-async def _store_uploads(
-    files: list[UploadFile], *, ephemeral: bool
-) -> list[dict[str, Any]]:
+async def _store_uploads(files: list[UploadFile]) -> list[dict[str, Any]]:
     if not files:
         raise HTTPException(status_code=400, detail="No files received.")
 
@@ -704,11 +661,7 @@ async def _store_uploads(
                 )
                 continue
             try:
-                processed.append(
-                    _ingest_photo(
-                        tmp_file, upload.filename or "photo", ephemeral=ephemeral
-                    )
-                )
+                processed.append(_ingest_photo(tmp_file, upload.filename or "photo"))
             except Exception as exc:
                 processed.append(
                     {
@@ -781,7 +734,7 @@ async def rebuild_vault_faces() -> dict[str, Any]:
 
     def process() -> dict[str, Any]:
         engine = vision_engine.active_engine()
-        photos = [p for p in database.list_vault_photos() if not p.get("ephemeral")]
+        photos = database.list_vault_photos()
         total = 0
         failed: list[str] = []
         for photo in photos:
@@ -849,53 +802,6 @@ def vault_image(
     return FileResponse(source, media_type="image/jpeg")
 
 
-@app.get("/api/vault/{photo_id}/reverse-search")
-def reverse_search(photo_id: int) -> dict[str, Any]:
-    photo = database.get_vault_photo(photo_id)
-    if not photo:
-        raise HTTPException(status_code=404, detail="Vault photo not found.")
-    engines = [
-        {
-            "id": "google_lens",
-            "name": "Google Lens",
-            "url": "https://lens.google.com/",
-            "note": "Click the camera icon, then drag the photo from the vault grid into the box.",
-        },
-        {
-            "id": "yandex",
-            "name": "Yandex Images",
-            "url": "https://yandex.com/images/",
-            "note": "Click the camera icon and upload the photo. Strong at finding resized copies.",
-        },
-        {
-            "id": "bing",
-            "name": "Bing Visual Search",
-            "url": "https://www.bing.com/visualsearch",
-            "note": "Drag the photo into the visual search box.",
-        },
-        {
-            "id": "tineye",
-            "name": "TinEye",
-            "url": "https://tineye.com/",
-            "note": "Upload the photo to look for older copies across the web.",
-        },
-        {
-            "id": "duckduckgo",
-            "name": "DuckDuckGo Images",
-            "url": "https://duckduckgo.com/?iax=images&ia=images",
-            "note": "Use it for keyword searches once you have a suspect name or page.",
-        },
-    ]
-    return {
-        "photo": {"id": photo["id"], "filename": photo["filename"]},
-        "engines": engines,
-        "privacy_note": (
-            "These engines are ordinary websites you open yourself. Nothing is uploaded by KidGuard — "
-            "you choose what to drop into the browser."
-        ),
-    }
-
-
 # --------------------------------------------------------------------------- #
 # Watchlist
 # --------------------------------------------------------------------------- #
@@ -959,9 +865,6 @@ def get_sites() -> dict[str, Any]:
     return {
         "sites": sites,
         "selected": sum(1 for site in sites if site["enabled"]),
-        "consent": bool(
-            database.get_settings().get("allow_photo_upload_for_search", False)
-        ),
     }
 
 
@@ -1049,14 +952,14 @@ def run_scan(payload: ScanRequest | None = Body(default=None)) -> dict[str, Any]
         )
 
     if not entries:
+        # No explicit choice: scan everything the roster has switched on.
+        entries = sources.roster_entries()
+    if not entries:
         raise HTTPException(
             status_code=400,
             detail="Add a watchlist URL (or paste one) before starting a scan.",
         )
-    if not entries:
-        # No explicit choice: scan everything the roster has switched on.
-        entries = sources.roster_entries()
-    cleared = session_module.clear_earlier_findings()
+    cleared = evidence.clear_pending_findings()
     try:
         scan_id = scan_manager.start(entries)
     except RuntimeError as exc:
@@ -1097,7 +1000,10 @@ def _scheduled_scan() -> dict[str, Any]:
     scan_id = scan_manager.start(entries)
     return {
         "status": "started",
-        "message": f"Scheduled scan #{scan_id} started over {len(entries)} source(s).",
+        "message": (
+            f"Scheduled scan #{scan_id} started over "
+            f"{discovery_module.plural(len(entries), 'page')}."
+        ),
     }
 
 
@@ -1165,190 +1071,35 @@ async def text_pivot_run(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- #
-# Local ingestion: the parent's own browser, and saved pages
+# The one button: photo in, public appearances out (no login, no upload)
 # --------------------------------------------------------------------------- #
-def _require_local_caller(request: Request) -> None:
-    host = request.client.host if request.client else None
-    if not ingest_module.is_local_client(host):
-        raise HTTPException(
-            status_code=403,
-            detail="Ingestion is only available to programs running on this machine.",
-        )
-
-
-def _require_ingest_token(request: Request) -> None:
-    header = request.headers.get("authorization") or request.headers.get(
-        "x-kidguard-token"
-    )
-    if not ingest_module.token_matches(header):
-        raise HTTPException(
-            status_code=401,
-            detail=(
-                "Missing or wrong local token. Open KidGuard, copy the token from "
-                "the Browser Capture panel, and paste it into the extension."
-            ),
-        )
-
-
-@app.get("/api/ingest")
-def ingest_status(request: Request) -> dict[str, Any]:
-    _require_local_caller(request)
-    return ingest_module.status()
-
-
-@app.post("/api/ingest/browser-capture")
-def ingest_browser_capture(
-    request: Request, payload: dict[str, Any] = Body(...)
+@app.post("/api/scan/all")
+def start_scan_all(
+    payload: ScanAllRequest | None = Body(default=None),
 ) -> dict[str, Any]:
-    _require_local_caller(request)
-    _require_ingest_token(request)
+    """Scan every public surface at once. No account, no cookie jar, no upload."""
+    url = _normalize_url(payload.url) if payload and payload.url else ""
     try:
-        return ingest_module.process_capture(payload)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@app.post("/api/ingest/archive")
-async def ingest_archive(
-    request: Request,
-    file: UploadFile = File(...),
-    platform: str = Form(default=""),
-    label: str = Form(default=""),
-) -> dict[str, Any]:
-    _require_local_caller(request)
-    _require_ingest_token(request)
-    data = await file.read()
-    if not data:
-        raise HTTPException(status_code=400, detail="The uploaded archive is empty.")
-    if len(data) > 200 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="Archives over 200 MB are refused.")
-    saved = ingest_module.save_upload(data, file.filename or "upload")
-    try:
-        return await run_in_threadpool(
-            ingest_module.process_archive, saved, platform=platform, label=label
+        return scan_all_module.start(
+            url=url, keywords=(payload.keywords if payload else "") or ""
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    finally:
-        saved.unlink(missing_ok=True)
-
-
-@app.get("/api/ingest/bookmarklet.js", include_in_schema=False)
-def ingest_bookmarklet() -> Response:
-    script = paths.PROJECT_DIR / "extension" / "bookmarklet.js"
-    if not script.exists():
-        raise HTTPException(status_code=404, detail="bookmarklet.js is missing")
-    return Response(
-        content=script.read_text(encoding="utf-8"),
-        media_type="application/javascript",
-    )
-
-
-# --------------------------------------------------------------------------- #
-# Automatic discovery: engines propose sources, the local matcher verifies them
-# --------------------------------------------------------------------------- #
-@app.get("/api/discovery/engines")
-def discovery_engines() -> dict[str, Any]:
-    settings = database.get_settings()
-    return {
-        "engines": discovery_module.catalogue(settings),
-        "allow_photo_upload_for_search": bool(
-            settings.get("allow_photo_upload_for_search", False)
-        ),
-        "running": discovery_module.discovery_manager.is_running(),
-    }
-
-
-@app.post("/api/discover")
-def start_discovery(
-    payload: DiscoverRequest | None = Body(default=None),
-) -> dict[str, Any]:
-    if scan_manager.is_running():
-        raise HTTPException(
-            status_code=409,
-            detail="A watchlist scan is running — wait for it to finish.",
-        )
-    request = discovery_module.DiscoveryRequest(
-        photo_ids=(payload.photo_ids if payload else None),
-        engines=(payload.engines if payload else None),
-        seed_urls=(payload.seed_urls if payload else None),
-    )
-    try:
-        scan_id = discovery_module.discovery_manager.start(request)
-    except RuntimeError as exc:
+    except scan_all_module.ScanAllError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return {"scan_id": scan_id, "status": discovery_module.discovery_manager.snapshot()}
 
 
-@app.get("/api/discover/status")
-def discovery_status() -> dict[str, Any]:
-    status = discovery_module.discovery_manager.snapshot()
-    status["scan_running"] = scan_manager.is_running()
-    status["engines_available"] = discovery_module.catalogue(database.get_settings())
-    return status
+@app.get("/api/scan/all")
+def scan_all_status() -> dict[str, Any]:
+    return scan_all_module.status()
 
 
-@app.post("/api/discover/stop")
-def stop_discovery() -> dict[str, Any]:
-    stopped = discovery_module.discovery_manager.stop()
-    return {"stopped": stopped, "status": discovery_module.discovery_manager.snapshot()}
+@app.post("/api/scan/all/stop")
+def stop_scan_all() -> dict[str, Any]:
+    return scan_all_module.stop()
 
 
-# --------------------------------------------------------------------------- #
-# One-button flow: upload photos, search, then forget the uploads
-# --------------------------------------------------------------------------- #
-class QuickConsent(BaseModel):
-    allow: bool
-
-
-class QuickScanOptions(BaseModel):
-    engines: list[str] | None = None
-
-
-@app.get("/api/quick")
-def quick_state() -> dict[str, Any]:
-    return session_module.state()
-
-
-@app.post("/api/quick/photos")
-async def quick_photos(files: list[UploadFile] = File(...)) -> dict[str, Any]:
-    results = await _store_uploads(files, ephemeral=True)
-    return {"results": results, **session_module.state()}
-
-
-@app.delete("/api/quick/photos")
-def quick_clear_photos() -> dict[str, Any]:
-    session_module.purge_uploads()
-    return session_module.state()
-
-
-@app.post("/api/quick/consent")
-def quick_consent(payload: QuickConsent) -> dict[str, Any]:
-    database.update_settings({"allow_photo_upload_for_search": payload.allow})
-    return session_module.state()
-
-
-@app.post("/api/quick/scan")
-def quick_scan(payload: QuickScanOptions | None = None) -> dict[str, Any]:
-    try:
-        scan_id = session_module.start_quick_scan(payload.engines if payload else None)
-    except session_module.QuickScanError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return {"scan_id": scan_id, **session_module.state()}
-
-
-@app.post("/api/quick/stop")
-def quick_stop() -> dict[str, Any]:
-    stopped = session_module.stop_quick_scan()
-    return {"stopped": stopped, **session_module.state()}
-
-
-@app.post("/api/quick/finish")
-def quick_finish() -> dict[str, Any]:
-    try:
-        return session_module.finish()
-    except session_module.QuickScanError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+@app.put("/api/scan/all/keywords")
+def save_scan_all_keywords(payload: KeywordsPayload) -> dict[str, Any]:
+    return scan_all_module.save_keywords(payload.keywords)
 
 
 # --------------------------------------------------------------------------- #
@@ -1420,6 +1171,21 @@ def _apply_review(match: dict[str, Any], status: str) -> dict[str, Any]:
             or match
         )
     return database.update_match(match_id, status="pending", reviewed_at=None) or match
+
+
+@app.post("/api/matches/{match_id}/dismiss")
+def dismiss_match(match_id: int) -> dict[str, Any]:
+    """One click: this is not my child. Remember the picture so it stays ignored."""
+    match = database.get_match(match_id)
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found.")
+    updated = _apply_review(match, "false_positive")
+    return {
+        "match": updated,
+        "ignored_hash": _found_phash(match),
+        "ignored_hashes": database.ignored_hash_count(),
+        "message": "Kept as a false positive — the same picture will be skipped next time.",
+    }
 
 
 @app.patch("/api/matches/{match_id}")
@@ -1530,11 +1296,6 @@ def match_evidence(
             )
         return FileResponse(copied, media_type="image/jpeg")
     if kind == "bundle":
-        if match["status"] != "verified":
-            raise HTTPException(
-                status_code=409,
-                detail="Mark this finding as a verified leak before exporting the evidence bundle.",
-            )
         bundle_path = evidence.build_bundle(match)
         return FileResponse(
             bundle_path,
@@ -1594,10 +1355,8 @@ async def test_pipeline() -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 @app.get("/api/platforms")
 def list_platforms() -> dict[str, Any]:
-    return {
-        "platforms": platforms.catalogue(),
-        "session": browser_module.session_status(database.get_settings()),
-    }
+    """Which platforms exist and how each one can be read without a login."""
+    return {"platforms": platforms.catalogue()}
 
 
 @app.post("/api/platforms/probe")
@@ -1648,75 +1407,6 @@ async def scan_image(payload: ImageScanRequest) -> dict[str, Any]:
         "platform": platforms.detect(page_url).key,
         **result,
     }
-
-
-# --------------------------------------------------------------------------- #
-# Optional local session (the parent's own login, kept on this machine)
-# --------------------------------------------------------------------------- #
-@app.get("/api/session")
-def get_session() -> dict[str, Any]:
-    return browser_module.session_status(database.get_settings())
-
-
-@app.post("/api/session/login")
-async def open_session_login(
-    payload: UrlPayload | None = Body(default=None),
-) -> dict[str, Any]:
-    if scan_manager.is_running():
-        raise HTTPException(
-            status_code=409, detail="Wait for the running scan to finish first."
-        )
-    url = (
-        _normalize_url(payload.url)
-        if payload and payload.url
-        else "https://www.instagram.com/accounts/login/"
-    )
-    try:
-        from playwright.sync_api import sync_playwright
-
-        with sync_playwright() as playwright:
-            result = await run_in_threadpool(
-                browser_module.open_login_window, playwright, url
-            )
-    except Exception as exc:  # pragma: no cover - needs a desktop session
-        raise HTTPException(
-            status_code=502,
-            detail=(
-                "Could not open a visible browser window "
-                f"({type(exc).__name__}: {exc}). Run KidGuard on your own desktop, "
-                "or point KidGuard at a cookies.txt export instead."
-            ),
-        ) from exc
-    database.update_settings({"use_own_session": True})
-    return {
-        "login": result,
-        "session": browser_module.session_status(database.get_settings()),
-    }
-
-
-@app.put("/api/session/cookies")
-def set_cookie_file(payload: CookieFilePayload) -> dict[str, Any]:
-    path = (payload.path or "").strip()
-    if path:
-        candidate = Path(path).expanduser()
-        if not candidate.exists():
-            raise HTTPException(
-                status_code=400,
-                detail="That cookies file does not exist on this computer.",
-            )
-        if not candidate.is_file():
-            raise HTTPException(status_code=400, detail="That path is not a file.")
-    settings = database.update_settings({"session_cookies_file": path})
-    return {"settings": settings, "session": browser_module.session_status(settings)}
-
-
-@app.delete("/api/session")
-def clear_session() -> dict[str, Any]:
-    cleared = browser_module.clear_session()
-    settings = database.update_settings(
-        {"use_own_session": False, "session_cookies_file": ""}
-    )
-    return {"cleared": cleared, "session": browser_module.session_status(settings)}
 
 
 # --------------------------------------------------------------------------- #

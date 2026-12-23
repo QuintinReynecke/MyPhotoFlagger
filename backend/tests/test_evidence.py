@@ -70,10 +70,10 @@ def _scored_match(**overrides):
         "faces_scored": 2,
         "gated_faces": '[{"bbox": [1, 2, 30, 31], "reasons": ["too_small"], "box_px": 29}]',
         "coverage_json": (
-            '{"capture_mode": "user_browser_assisted", "candidates_found": 12,'
+            '{"candidates_found": 12,'
             ' "media_scored": 9, "expired_urls": 1, "warnings": ["one link expired"]}'
         ),
-        "capture_tier": "browser_capture",
+        "capture_tier": "public",
         "page_url": "https://public.example/profile",
         "account_name": "grandma.public",
         "domain": "public.example",
@@ -112,7 +112,7 @@ def test_scoring_metadata_records_thresholds_gates_and_margin():
 
 def test_coverage_report_names_the_capture_mode_and_counters():
     payload = evidence.build_coverage_report(_scored_match())
-    assert payload["capture_mode"] == "user_browser_assisted"
+    assert payload["capture_mode"] == "automated"
     assert payload["counters"]["media_scored"] == 9
     assert payload["counters"]["expired_urls"] == 1
     assert payload["warnings"] == ["one link expired"]
