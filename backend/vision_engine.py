@@ -80,11 +80,23 @@ class Face:
     bbox: tuple[float, float, float, float]
     det_score: float
     embedding: np.ndarray = field(repr=False)
+    pose: tuple[float, float, float] | None = None
+    model_id: str = ""
+    dim: int = 0
+    # Filled by the quality gates: box_px, sharpness, yaw, pitch, passed, reasons.
+    quality: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def passed(self) -> bool:
+        return bool(self.quality.get("passed", True))
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "bbox": [round(float(v), 1) for v in self.bbox],
             "det_score": round(float(self.det_score), 3),
+            "model_id": self.model_id,
+            "dim": self.dim,
+            "quality": self.quality,
         }
 
 
@@ -349,6 +361,111 @@ def engine_status() -> dict[str, Any]:
     }
 
 
+# --------------------------------------------------------------------------- #
+# Face quality gates
+# --------------------------------------------------------------------------- #
+# A face too small, too soft or too far turned cannot be compared honestly: the
+# embedding still looks like a vector, and the score it produces looks like a
+# decision. These gates refuse to score such a face and say why.
+QUALITY_GATE_DEFAULTS: dict[str, float] = {
+    "face_min_pixels": 64.0,
+    "face_min_sharpness": 30.0,
+    "face_max_yaw": 40.0,
+    "face_max_pitch": 35.0,
+    "face_min_det_score": 0.55,
+    "max_faces_per_image": 15.0,
+}
+
+
+def quality_gates(settings: dict[str, Any] | None = None) -> dict[str, float]:
+    if settings is None:
+        try:
+            import database
+
+            settings = database.get_settings()
+        except Exception:
+            settings = {}
+    gates = dict(QUALITY_GATE_DEFAULTS)
+    for key, default in QUALITY_GATE_DEFAULTS.items():
+        try:
+            gates[key] = float((settings or {}).get(key, default))
+        except (TypeError, ValueError):
+            gates[key] = default
+    return gates
+
+
+def _sharpness(gray: np.ndarray) -> float:
+    """Variance of the 4-neighbour Laplacian: high for crisp, low for blurred."""
+    if gray.shape[0] < 3 or gray.shape[1] < 3:
+        return 0.0
+    data = gray.astype(np.float32)
+    laplacian = (
+        4.0 * data[1:-1, 1:-1]
+        - data[:-2, 1:-1]
+        - data[2:, 1:-1]
+        - data[1:-1, :-2]
+        - data[1:-1, 2:]
+    )
+    return float(laplacian.var())
+
+
+def face_quality(
+    image: Image.Image, face: Face, gates: dict[str, float] | None = None
+) -> dict[str, Any]:
+    gates = gates or quality_gates()
+    x1, y1, x2, y2 = face.bbox
+    box_px = int(min(max(x2 - x1, 0), max(y2 - y1, 0)))
+    crop = image.crop(
+        (
+            max(int(x1), 0),
+            max(int(y1), 0),
+            min(int(x2), image.width),
+            min(int(y2), image.height),
+        )
+    ).convert("L")
+    sharpness = _sharpness(np.asarray(crop, dtype=np.uint8))
+    yaw = face.pose[1] if face.pose else None
+    pitch = face.pose[0] if face.pose else None
+
+    reasons: list[str] = []
+    if box_px < gates["face_min_pixels"]:
+        reasons.append("too_small")
+    if sharpness < gates["face_min_sharpness"]:
+        reasons.append("blur")
+    if yaw is not None and abs(yaw) > gates["face_max_yaw"]:
+        reasons.append("pose")
+    if pitch is not None and abs(pitch) > gates["face_max_pitch"]:
+        reasons.append("pose")
+    if float(face.det_score) < gates["face_min_det_score"]:
+        reasons.append("low_det_score")
+    return {
+        "box_px": box_px,
+        "sharpness": round(sharpness, 1),
+        "yaw": round(float(yaw), 1) if yaw is not None else None,
+        "pitch": round(float(pitch), 1) if pitch is not None else None,
+        "det_score": round(float(face.det_score), 3),
+        "passed": not reasons,
+        "reasons": reasons,
+    }
+
+
+def scored_faces(faces: Iterable[Face]) -> list[Face]:
+    """Only faces that passed the gates may produce a similarity score."""
+    return [face for face in faces if face.passed]
+
+
+def gated_faces(faces: Iterable[Face]) -> list[Face]:
+    return [face for face in faces if not face.passed]
+
+
+def active_model_id() -> str:
+    """Which engine+model produced the vectors, so mismatches can be refused."""
+    engine = active_engine()
+    if engine == "opencv":
+        return "opencv:sface"
+    return f"insightface:{face_model_name()}"
+
+
 def _embedding_from_face(face: Any) -> np.ndarray:
     vector = np.asarray(getattr(face, "normed_embedding", None), dtype=np.float32)
     if vector.size == 0:
@@ -358,9 +475,37 @@ def _embedding_from_face(face: Any) -> np.ndarray:
     return vector.reshape(-1).astype(np.float32)
 
 
-def detect_faces(image: Image.Image, *, max_faces: int = 20) -> list[Face]:
+def detect_faces(
+    image: Image.Image,
+    *,
+    max_faces: int | None = None,
+    gates: dict[str, float] | None = None,
+) -> list[Face]:
+    """Detect faces, score their quality, and keep the best candidates.
+
+    Every returned face carries ``quality`` (including the reason codes that
+    gated it out), so the caller can record what was seen but not judged.
+    """
+    gates = gates or quality_gates()
+    cap = int(max_faces or gates["max_faces_per_image"])
     if face_engine_name() == "opencv":
-        return _detect_faces_opencv(image, max_faces=max_faces)
+        faces = _detect_faces_opencv(image, max_faces=cap)
+    else:
+        faces = _detect_faces_insightface(image, max_faces=cap)
+    for face in faces:
+        face.quality = face_quality(image, face, gates)
+    # Deterministic candidate selection: biggest, most confident faces first.
+    faces.sort(key=lambda f: _face_rank(f), reverse=True)
+    return faces[:cap]
+
+
+def _face_rank(face: Face) -> float:
+    x1, y1, x2, y2 = face.bbox
+    area = max(x2 - x1, 0.0) * max(y2 - y1, 0.0)
+    return area * max(float(face.det_score), 0.0)
+
+
+def _detect_faces_insightface(image: Image.Image, *, max_faces: int) -> list[Face]:
     app = _get_face_app()
     if app is None:
         return []
@@ -368,19 +513,24 @@ def detect_faces(image: Image.Image, *, max_faces: int = 20) -> list[Face]:
     bgr = rgb[:, :, ::-1].copy()
     with _face_lock:
         detected = app.get(bgr, max_num=max(1, max_faces))
+    model_id = active_model_id()
     faces: list[Face] = []
     for face in detected:
         x1, y1, x2, y2 = (float(v) for v in face.bbox[:4])
         if (x2 - x1) < MIN_FACE_PIXELS or (y2 - y1) < MIN_FACE_PIXELS:
             continue
+        pose = getattr(face, "pose", None)
+        embedding = _embedding_from_face(face)
         faces.append(
             Face(
                 bbox=(x1, y1, x2, y2),
                 det_score=float(getattr(face, "det_score", 0.0)),
-                embedding=_embedding_from_face(face),
+                embedding=embedding,
+                pose=tuple(float(v) for v in pose[:3]) if pose is not None else None,
+                model_id=model_id,
+                dim=int(embedding.size),
             )
         )
-    faces.sort(key=lambda f: f.det_score, reverse=True)
     return faces
 
 
@@ -396,7 +546,13 @@ def _detect_faces_opencv(image: Image.Image, *, max_faces: int) -> list[Face]:
         logger.warning("OpenCV face engine failed: %s", exc)
         return []
     faces = [
-        Face(bbox=(x, y, x + w, y + h), det_score=score, embedding=vector)
+        Face(
+            bbox=(x, y, x + w, y + h),
+            det_score=score,
+            embedding=np.asarray(vector, dtype=np.float32).reshape(-1),
+            model_id="opencv:sface",
+            dim=int(np.asarray(vector).size),
+        )
         for (x, y, w, h), score, vector in found
     ]
     faces.sort(key=lambda f: f.det_score, reverse=True)
@@ -501,11 +657,25 @@ def best_visual_similarity(
 # --------------------------------------------------------------------------- #
 # Matching
 # --------------------------------------------------------------------------- #
-def _face_reason(similarity: float, threshold: float) -> str:
-    return (
-        f"Face similarity {similarity * 100:.1f}% meets the {threshold * 100:.0f}% threshold — "
-        "a different photo showing the same child's face."
+def _face_reason(
+    similarity: float, threshold: float, *, margin: float | None = None
+) -> str:
+    reason = (
+        f"Face similarity {similarity * 100:.1f}% meets the {threshold * 100:.0f}% "
+        "threshold — a different photo showing the same child's face."
     )
+    if margin is not None:
+        if margin < 0.05:
+            reason += (
+                f" The runner-up vault photo is only {margin * 100:.1f} points behind, "
+                "so compare the two pictures before deciding."
+            )
+        else:
+            reason += (
+                f" The next-best vault photo trails by {margin * 100:.1f} points, "
+                "which makes this a clear winner."
+            )
+    return reason
 
 
 def _phash_reason(distance: int, pdq_delta: int | None = None) -> str:
@@ -558,6 +728,124 @@ def _visual_reason(similarity: float, threshold: float) -> str:
     )
 
 
+def _entry_face_scores(
+    faces: Iterable[Face], entry: dict[str, Any], *, top_k: int = 3
+) -> dict[str, Any] | None:
+    """Compare every scored face with every vault vector of the same model.
+
+    Returns ``None`` when the comparison is not possible: no face, no reference,
+    or a vector from a different engine/model (a 512-d InsightFace vector must
+    never be compared with a 128-d SFace one — the numbers would be meaningless).
+    """
+    faces = list(faces)
+    if not faces:
+        return None
+    model_id = faces[0].model_id
+    dim = faces[0].dim
+    references = [
+        ref
+        for ref in entry.get("embeddings", [])
+        if ref.get("model_id", model_id) == model_id
+        and (ref.get("dim") or len(ref["vector"])) == dim
+    ]
+    if not references:
+        return None
+
+    similarities: list[float] = []
+    for face in faces:
+        for reference in references:
+            similarities.append(cosine_similarity(face.embedding, reference["vector"]))
+    if not similarities:
+        return None
+
+    stacked = np.stack(
+        [
+            np.asarray(ref["vector"], dtype=np.float32).reshape(-1)
+            / (float(np.linalg.norm(ref["vector"])) or 1.0)
+            for ref in references
+        ]
+    )
+    centroid = stacked.mean(axis=0)
+    norm = float(np.linalg.norm(centroid)) or 1.0
+    centroid = centroid / norm
+    centroid_sim = max(cosine_similarity(face.embedding, centroid) for face in faces)
+
+    ordered = sorted(similarities, reverse=True)
+    top = ordered[: max(1, min(top_k, len(ordered)))]
+    return {
+        "vault_photo_id": entry["id"],
+        "max_sim": round(float(ordered[0]), 4),
+        "second_max_sim": round(float(ordered[1]), 4) if len(ordered) > 1 else None,
+        "centroid_sim": round(float(centroid_sim), 4),
+        "top_k_mean": round(float(sum(top) / len(top)), 4),
+        "comparisons": len(similarities),
+        "model_id": model_id,
+        "dim": dim,
+    }
+
+
+def review_tier(
+    *,
+    match_type: str,
+    score: float | None,
+    margin: float | None,
+    confidence: float,
+    high_threshold: float = 0.60,
+    margin_floor: float = 0.05,
+) -> str:
+    """A calibrated label for the parent, instead of a bare percentage."""
+    if match_type == "visual":
+        return "visual_lead"
+    if match_type == "exact":
+        return "high_review"
+    if match_type == "edited":
+        return "high_review" if confidence >= 85.0 else "borderline"
+    if score is None:
+        return "borderline"
+    strong = score >= high_threshold and (margin is None or margin >= margin_floor)
+    return "high_review" if strong else "borderline"
+
+
+def _score_block(
+    *,
+    per_entry: list[dict[str, Any]],
+    vault_size: int,
+    metric: str,
+    fallback_comparisons: int = 0,
+) -> dict[str, Any]:
+    """Best score, runner-up and margin, with the units named explicitly."""
+    if not per_entry:
+        return {
+            "best": None,
+            "second_best": None,
+            "margin": None,
+            "vault_size": vault_size,
+            "comparisons_count": fallback_comparisons,
+            "metric": metric,
+            "centroid": None,
+            "top_k_mean": None,
+        }
+    best = per_entry[0]
+    if len(per_entry) > 1:
+        second = per_entry[1]["max_sim"]
+    else:
+        second = best.get("second_max_sim")
+    margin = (
+        round(float(best["max_sim"]) - float(second), 4) if second is not None else None
+    )
+    return {
+        "best": best["max_sim"],
+        "second_best": second,
+        "margin": margin,
+        "vault_size": vault_size,
+        "comparisons_count": sum(entry["comparisons"] for entry in per_entry)
+        or fallback_comparisons,
+        "metric": metric,
+        "centroid": best.get("centroid_sim"),
+        "top_k_mean": best.get("top_k_mean"),
+    }
+
+
 def match_analysis(
     analysis: ImageAnalysis,
     vault_index: Iterable[dict[str, Any]],
@@ -568,15 +856,20 @@ def match_analysis(
     face_threshold = float(settings.get("face_similarity_threshold", 0.45))
     visual_threshold = float(settings.get("visual_similarity_threshold", 0.8))
     visual_enabled = bool(settings.get("use_visual_leads", False))
+    high_threshold = float(settings.get("high_review_threshold", 0.60))
+    margin_floor = float(settings.get("margin_floor", 0.05))
 
     best_hash: tuple[int, str, dict[str, Any]] | None = None
     best_pdq: tuple[int, dict[str, Any]] | None = None
-    best_face: tuple[float, dict[str, Any], np.ndarray] | None = None
     best_visual: tuple[float, dict[str, Any]] | None = None
+    hash_comparisons = 0
 
     candidates = list(vault_index)
+    faces = scored_faces(analysis.faces)
+    per_entry: list[dict[str, Any]] = []
     for entry in candidates:
         found = _hash_match(analysis, entry)
+        hash_comparisons += max(1, len(entry.get("phashes") or [entry.get("phash")]))
         if found is not None and (best_hash is None or found[0] < best_hash[0]):
             best_hash = (found[0], found[1], entry)
 
@@ -584,13 +877,9 @@ def match_analysis(
         if distance is not None and (best_pdq is None or distance < best_pdq[0]):
             best_pdq = (distance, entry)
 
-        for reference in entry.get("embeddings", []):
-            for face in analysis.faces:
-                if len(reference["vector"]) != len(face.embedding):
-                    continue  # a 512-d InsightFace vector cannot be compared to a 128-d SFace one
-                similarity = cosine_similarity(face.embedding, reference["vector"])
-                if best_face is None or similarity > best_face[0]:
-                    best_face = (similarity, entry, reference["vector"])
+        stats = _entry_face_scores(faces, entry)
+        if stats is not None:
+            per_entry.append(stats)
 
         if visual_enabled and analysis.visual_embedding is not None:
             similarity = best_visual_similarity(
@@ -600,6 +889,11 @@ def match_analysis(
                 best_visual is None or similarity > best_visual[0]
             ):
                 best_visual = (similarity, entry)
+
+    per_entry.sort(key=lambda entry: entry["max_sim"], reverse=True)
+    face_scores = _score_block(
+        per_entry=per_entry, vault_size=len(candidates), metric="face_cosine"
+    )
 
     phash_hit = best_hash is not None and best_hash[0] <= hash_threshold
     pdq_hit = best_pdq is not None and best_pdq[0] / PDQ_BITS <= PDQ_MATCH_THRESHOLD
@@ -616,8 +910,8 @@ def match_analysis(
             entry = best_pdq[1]
         pdq_delta = pdq_distance(analysis.pdq, entry.get("pdq"))
         face_sim = None
-        if best_face and best_face[1]["id"] == entry["id"]:
-            face_sim = round(float(best_face[0]), 4)
+        if per_entry and per_entry[0]["vault_photo_id"] == entry["id"]:
+            face_sim = per_entry[0]["max_sim"]
 
         if phash_hit and phash_delta is not None:
             reason = _phash_reason(phash_delta, pdq_delta)
@@ -653,28 +947,58 @@ def match_analysis(
             if phash_hit and phash_delta is not None
             else (pdq_similarity(pdq_delta) or 0.0)
         )
+        match_type = "exact" if exact else "edited"
+        metric = "face_cosine" if face_scores["best"] is not None else "hash_bits"
         return {
             "vault_photo_id": entry["id"],
-            "match_type": "exact" if exact else "edited",
+            "match_type": match_type,
             "confidence": confidence,
             "phash_distance": phash_delta if phash_delta is not None else PHASH_BITS,
             "pdq_distance": pdq_delta,
             "face_similarity": face_sim,
             "visual_similarity": None,
             "reason": reason,
+            "scores": {
+                **face_scores,
+                "comparisons_count": face_scores["comparisons_count"]
+                or hash_comparisons,
+                "metric": metric,
+            },
+            "review_tier": review_tier(
+                match_type=match_type,
+                score=face_sim,
+                margin=face_scores["margin"],
+                confidence=confidence,
+                high_threshold=high_threshold,
+                margin_floor=margin_floor,
+            ),
+            "model_id": None,
         }
 
-    if best_face and best_face[0] >= face_threshold:
-        similarity, entry, _ = best_face
+    if per_entry and per_entry[0]["max_sim"] >= face_threshold:
+        best = per_entry[0]
+        similarity = float(best["max_sim"])
         return {
-            "vault_photo_id": entry["id"],
+            "vault_photo_id": best["vault_photo_id"],
             "match_type": "facial",
-            "confidence": round(float(similarity) * 100, 1),
+            "confidence": round(similarity * 100, 1),
             "phash_distance": best_hash[0] if best_hash else PHASH_BITS,
             "pdq_distance": best_pdq[0] if best_pdq else None,
-            "face_similarity": round(float(similarity), 4),
+            "face_similarity": round(similarity, 4),
             "visual_similarity": None,
-            "reason": _face_reason(float(similarity), face_threshold),
+            "reason": _face_reason(
+                similarity, face_threshold, margin=face_scores["margin"]
+            ),
+            "scores": face_scores,
+            "review_tier": review_tier(
+                match_type="facial",
+                score=similarity,
+                margin=face_scores["margin"],
+                confidence=round(similarity * 100, 1),
+                high_threshold=high_threshold,
+                margin_floor=margin_floor,
+            ),
+            "model_id": best["model_id"],
         }
 
     if (
@@ -696,6 +1020,9 @@ def match_analysis(
             "face_similarity": None,
             "visual_similarity": round(float(similarity), 4),
             "reason": _visual_reason(float(similarity), visual_threshold),
+            "scores": {**face_scores, "metric": "dinov2_visual"},
+            "review_tier": "visual_lead",
+            "model_id": "dinov2:experimental_visual_lead",
         }
 
     return None
@@ -714,16 +1041,11 @@ def best_face_similarity(
     ``None`` means the comparison is not possible (no face on either side), in
     which case a pHash match cannot be cross-checked and stands on its own.
     """
-    references = [ref["vector"] for ref in vault_entry.get("embeddings", [])]
-    detections = list(faces)
-    if not references or not detections:
+    detections = scored_faces(faces)
+    if not detections:
         return None
-    best = max(
-        cosine_similarity(face.embedding, reference)
-        for face in detections
-        for reference in references
-    )
-    return round(float(best), 4)
+    stats = _entry_face_scores(detections, vault_entry)
+    return None if stats is None else stats["max_sim"]
 
 
 def find_vault_entry(

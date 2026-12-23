@@ -183,7 +183,7 @@ def test_scan_finds_matches_and_saves_evidence(site, vaulted_child):
     )
     outcome = runner.run([entry])
 
-    assert outcome.status == "completed"
+    assert outcome.status == "complete"
     assert outcome.pages_scanned == 1
     assert outcome.images_scanned >= 4
     assert outcome.matches_found >= 3
@@ -217,7 +217,7 @@ def test_scan_finds_matches_and_saves_evidence(site, vaulted_child):
     assert list(paths.tmp_scan_dir().glob("candidate_*")) == []
 
     stored = database.get_watchlist_entry(entry["id"])
-    assert stored["last_scan_status"] == "ok"
+    assert stored["last_scan_status"] == "complete"
     assert stored["last_scanned_at"] is not None
 
 
@@ -303,7 +303,7 @@ def test_scan_reports_each_site_as_it_finishes(site, vaulted_child):
     source = seen[0]
     assert source["url"] == f"{site}/index.html"
     assert source["label"] == "Local Daycare Blog"
-    assert source["status"] == "ok"
+    assert source["status"] == "complete"
     assert source["images"] >= 4
     assert source["matches"] >= 3
 
@@ -490,7 +490,7 @@ def test_face_check_allowance_running_out_is_reported(site, vaulted_child):
     )
     outcome = runner.run([entry])
 
-    assert outcome.status == "completed"
+    assert outcome.status == "complete"
     notices = [message for level, message in logs if "compared by hash only" in message]
     assert len(notices) == 1, notices
     assert "1" in notices[0]
@@ -549,7 +549,7 @@ def test_robots_respect_policy_skips_the_page(site, vaulted_child, monkeypatch):
     assert runner.outcome.matches_found == 0
     assert runner.outcome.pages_scanned == 1
     stored = database.get_watchlist_entry(int(entry["id"]))
-    assert stored["last_scan_status"] == "blocked_by_robots"
+    assert stored["last_scan_status"] == "blocked_robots"
     assert "robots.txt" in stored["last_scan_message"]
 
 

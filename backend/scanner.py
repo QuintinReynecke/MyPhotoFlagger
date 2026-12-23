@@ -100,7 +100,7 @@ _IMAGE_SCRIPT = r"""
     return best;
   };
 
-  document.querySelectorAll('img').forEach((img) => {
+  const addImage = (img) => {
     const w = img.naturalWidth || img.width || img.clientWidth;
     const h = img.naturalHeight || img.height || img.clientHeight;
     push(img.currentSrc || img.src, w, h);
@@ -111,23 +111,74 @@ _IMAGE_SCRIPT = r"""
     push(largestFromSrcset(img.getAttribute('srcset')), w, h);
     const parentLink = img.closest('a[href]');
     if (parentLink && /\.(jpe?g|png|webp)(\?|$)/i.test(parentLink.href)) push(parentLink.href, w, h);
-  });
+  };
 
-  document.querySelectorAll('picture source[srcset]').forEach((source) => {
-    push(largestFromSrcset(source.getAttribute('srcset')), 0, 0);
-  });
+  // Videos publish their still as a poster or as a <source> URL; both are real
+  // pictures a parent would recognise.
+  const addVideo = (video) => {
+    if (video.poster) push(video.poster, video.videoWidth || video.clientWidth, video.videoHeight || video.clientHeight);
+    video.querySelectorAll('source[src]').forEach((source) => {
+      if (/\.(jpe?g|png|webp|gif|avif)(\?|$)/i.test(source.src)) push(source.src, 0, 0);
+    });
+  };
 
-  document.querySelectorAll('*').forEach((el) => {
-    const bg = getComputedStyle(el).backgroundImage;
-    if (bg && bg.startsWith('url(')) {
-      const url = bg.slice(4, -1).replace(/^["']|["']$/g, '');
-      push(url, el.clientWidth, el.clientHeight);
+  let framesWalked = 0;
+  // Same-origin iframes and open shadow roots hold real feed content that a
+  // plain document.querySelectorAll cannot see.
+  const visit = (root, depth) => {
+    if (!root || depth > 3) return;
+    let nodes;
+    try { nodes = root.querySelectorAll('*'); } catch (err) { return; }
+    for (const el of nodes) {
+      const tag = el.tagName;
+      if (tag === 'IMG') addImage(el);
+      else if (tag === 'VIDEO') addVideo(el);
+      else if (tag === 'SOURCE' && el.parentElement && el.parentElement.tagName === 'PICTURE') {
+        push(largestFromSrcset(el.getAttribute('srcset')), 0, 0);
+      }
+      if (tag === 'IFRAME') {
+        try {
+          const doc = el.contentDocument;
+          if (doc && doc.body) { framesWalked += 1; visit(doc, depth + 1); }
+        } catch (err) { /* cross-origin frame: nothing to read, and that is fine */ }
+      }
+      try {
+        const bg = getComputedStyle(el).backgroundImage;
+        if (bg && bg.startsWith('url(')) {
+          push(bg.slice(4, -1).replace(/^["']|["']$/g, ''), el.clientWidth, el.clientHeight);
+        }
+      } catch (err) { /* detached node */ }
+      if (el.shadowRoot) visit(el.shadowRoot, depth + 1);
     }
-  });
+    root.querySelectorAll('a[href]').forEach((a) => {
+      if (/\.(jpe?g|png|webp)(\?.*)?$/i.test(a.href)) push(a.href, 0, 0);
+    });
+  };
+  visit(document, 0);
 
-  document.querySelectorAll('a[href]').forEach((a) => {
-    if (/\.(jpe?g|png|webp)(\?.*)?$/i.test(a.href)) push(a.href, 0, 0);
+  // Hydration payloads: Next.js, Nuxt and platform state blobs ship the feed
+  // images as JSON strings inside the HTML, with no <img> in sight.
+  const looksLikeImage = (value) => /^https?:\/\/[^\s"']+\.(jpe?g|png|webp|avif|gif)(\?[^\s"']*)?$/i.test(value);
+  const harvestJson = (text) => {
+    let parsed;
+    try { parsed = JSON.parse(text || 'null'); } catch (err) { return; }
+    const queue = [parsed];
+    let guard = 0;
+    while (queue.length && guard++ < 5000) {
+      const item = queue.shift();
+      if (!item) continue;
+      if (typeof item === 'string') { if (looksLikeImage(item)) push(item, 0, 0); continue; }
+      if (typeof item !== 'object') continue;
+      for (const value of Object.values(item)) queue.push(value);
+    }
+  };
+  document.querySelectorAll('script[type="application/json"], script[type="application/ld+json"], script#__NEXT_DATA__').forEach((node) => {
+    harvestJson(node.textContent || '');
   });
+  try {
+    if (window.__INITIAL_STATE__) harvestJson(JSON.stringify(window.__INITIAL_STATE__));
+    if (window.__NUXT__) harvestJson(JSON.stringify(window.__NUXT__));
+  } catch (err) { /* not serialisable */ }
 
   const meta = (selector) => {
     const el = document.querySelector(selector);
@@ -161,6 +212,7 @@ _IMAGE_SCRIPT = r"""
     profileUsername: meta('meta[property="profile:username"]') || meta('meta[name="twitter:creator"]'),
     ldName: ldName,
     heading: heading ? (heading.innerText || '').trim().slice(0, 120) : '',
+    framesWalked: framesWalked,
     images: images,
   };
 }
@@ -228,6 +280,31 @@ class ScanStopped(Exception):
     """Raised internally when the parent presses Stop."""
 
 
+# Structured scan states. "complete" is a promise: the page was read and judged.
+# Anything less says exactly which wall stood in the way.
+SCAN_STATES = (
+    "complete",
+    "partial",
+    "blocked_auth",
+    "blocked_robots",
+    "browser_assisted",
+    "error",
+    "empty",
+    "stopped",
+)
+# Rows written by older versions keep working.
+STATUS_ALIASES = {
+    "ok": "complete",
+    "completed": "complete",
+    "login_wall": "blocked_auth",
+    "blocked_by_robots": "blocked_robots",
+}
+
+
+def normalize_status(value: str | None) -> str:
+    return STATUS_ALIASES.get(value or "", value or "error")
+
+
 @dataclass
 class ScanOutcome:
     pages_scanned: int = 0
@@ -235,10 +312,52 @@ class ScanOutcome:
     matches_found: int = 0
     duplicates: int = 0
     login_walls: int = 0
-    status: str = "completed"
+    status: str = "complete"
     message: str = ""
     # Plain sentences about coverage that the summary should carry to the parent.
     notes: list[str] = field(default_factory=list)
+    # Exact coverage counters. A scan that saw candidates but scored none is not
+    # a clean scan, and these are what prove it.
+    candidates_found: int = 0
+    media_fetched: int = 0
+    media_decoded: int = 0
+    media_gated_out: int = 0
+    media_scored: int = 0
+    faces_detected: int = 0
+    faces_scored: int = 0
+    faces_gated_out: int = 0
+    expired_urls: int = 0
+    warnings: list[str] = field(default_factory=list)
+
+    def coverage(self, *, capture_mode: str = "automated") -> dict[str, Any]:
+        return {
+            "capture_mode": capture_mode,
+            "pages_scanned": self.pages_scanned,
+            "candidates_found": self.candidates_found,
+            "media_fetched": self.media_fetched,
+            "media_decoded": self.media_decoded,
+            "media_gated_out": self.media_gated_out,
+            "media_scored": self.media_scored,
+            "faces_detected": self.faces_detected,
+            "faces_scored": self.faces_scored,
+            "faces_gated_out": self.faces_gated_out,
+            "expired_urls": self.expired_urls,
+            "login_walls": self.login_walls,
+            "warnings": list(self.warnings),
+        }
+
+    def counters(self) -> dict[str, int]:
+        return {
+            "candidates_found": self.candidates_found,
+            "media_fetched": self.media_fetched,
+            "media_decoded": self.media_decoded,
+            "media_gated_out": self.media_gated_out,
+            "media_scored": self.media_scored,
+            "faces_detected": self.faces_detected,
+            "faces_scored": self.faces_scored,
+            "faces_gated_out": self.faces_gated_out,
+            "expired_urls": self.expired_urls,
+        }
 
 
 @dataclass
@@ -284,7 +403,7 @@ class Scanner:
             return self.outcome
 
         if not entries:
-            self.outcome.status = "completed"
+            self.outcome.status = "complete"
             self.outcome.message = "No active watchlist URLs to scan."
             self.log("warn", self.outcome.message)
             return self.outcome
@@ -343,7 +462,7 @@ class Scanner:
                 context.close()
                 if browser is not None:
                     browser.close()
-        if self.outcome.status == "completed":
+        if self.outcome.status == "complete":
             self.outcome.message = self._summary_message()
         return self.outcome
 
@@ -353,6 +472,16 @@ class Scanner:
             f"{self.outcome.pages_scanned} page(s) — "
             f"{self.outcome.matches_found} match(es) found."
         )
+        if self.outcome.faces_gated_out:
+            text += (
+                f" {self.outcome.faces_gated_out} face(s) were too small, blurred or "
+                "turned to judge and were not scored."
+            )
+        if self.outcome.expired_urls:
+            text += (
+                f" {self.outcome.expired_urls} image link(s) had already expired before "
+                "they could be downloaded."
+            )
         if self.outcome.notes:
             text += " " + " ".join(self.outcome.notes[:2])
         elif self.outcome.login_walls and not self.settings.get("use_own_session"):
@@ -521,8 +650,9 @@ class Scanner:
             f"Opening “{label}” → {entry_url} [{platform.name}]",
         )
 
-        status = "ok"
+        status = "complete"
         walk: dict[str, Any] = {}
+        counters_before = self.outcome.counters()
         messages: list[str] = []
         checked = 0
         blocked_by_wall = False
@@ -590,7 +720,7 @@ class Scanner:
                     time.sleep(0.6)
             else:
                 if blocked_by_wall:
-                    status = "login_wall"
+                    status = "blocked_auth"
                 elif failures and failures >= len(attempts):
                     status = "error"
                     messages.append("Could not open the page.")
@@ -598,7 +728,7 @@ class Scanner:
                 elif opened:
                     status = "empty"
         except _RobotsBlocked:
-            status = "blocked_by_robots"
+            status = "blocked_robots"
         except ScanStopped:
             raise
         except Exception as exc:  # pragma: no cover - defensive
@@ -607,9 +737,9 @@ class Scanner:
             self.log("error", f"{label}: {exc}")
         finally:
             if checked and not blocked_by_wall:
-                status = "partial" if success_wall else "ok"
+                status = "partial" if success_wall else "complete"
             if blocked_by_wall:
-                status = "login_wall" if status in {"ok", "empty"} else status
+                status = "blocked_auth" if status in {"complete", "empty"} else status
                 self.outcome.login_walls += 1
                 messages.append("Login wall encountered - partial scan")
                 self.log("warn", f"{label}: Login wall encountered - partial scan")
@@ -639,14 +769,14 @@ class Scanner:
             stub = (
                 platform.key in STUB_PLATFORMS
                 and checked < STUB_IMAGE_LIMIT
-                and status != "blocked_by_robots"
+                and status != "blocked_robots"
             )
             if stub:
                 if not (blocked_by_wall or success_wall):
                     self.outcome.login_walls += 1
                 # A stub is not a real look at the profile, so the entry must not
                 # keep a green "ok" that tells the parent the page was read.
-                if status == "ok":
+                if status == "complete":
                     status = "partial"
                 note = (
                     f"{platform.name} showed only {checked} picture(s), so this was "
@@ -660,6 +790,27 @@ class Scanner:
                     f"{label}: {platform.name} served a stub ({checked} image(s)) — "
                     "the profile was not really read.",
                 )
+
+            seen = {
+                key: self.outcome.counters()[key] - counters_before[key]
+                for key in self.outcome.counters()
+            }
+            if (
+                status == "complete"
+                and seen["candidates_found"] > 0
+                and seen["media_scored"] == 0
+            ):
+                # A page that offered pictures but produced no judgement was not
+                # read, whatever the HTTP status said.
+                status = "partial"
+                note = (
+                    f"{seen['candidates_found']} picture(s) were offered but none could "
+                    "be fetched and scored — this was not a real look at the page."
+                )
+                self.outcome.warnings.append(note)
+                self.outcome.notes.append(note)
+                messages.append(note)
+                self.log("warn", f"{label}: {note}")
 
             database.record_source_outcome(
                 platform.key,
@@ -682,11 +833,12 @@ class Scanner:
             "site_id": entry.get("site_id"),
             "platform": platform.key,
             "platform_name": platform.name,
-            "status": status,
+            "status": normalize_status(status),
             "images": checked,
             "walked": walk.get("walked", 0),
             "walk_total": walk.get("walk_total"),
             "note": " ".join(messages),
+            "coverage": seen if "seen" in locals() else {},
         }
 
     def _scan_attempt(
@@ -774,8 +926,10 @@ class Scanner:
                 f"{label}: {attempt.tier} view → {len(candidates)} candidate image(s) "
                 f"({len(embedded)} from page data, {len(sink['images'])} from the network)",
             )
+            self.outcome.candidates_found += len(candidates)
             if not candidates:
                 return 0, 0, "", login_wall, False
+            prefetched = self._prefetch_media(context, candidates, page_url)
 
             account = self._account_name(snapshot) or platforms.account_hint(
                 platform.key, html
@@ -818,6 +972,7 @@ class Scanner:
                     face_budget,
                     capture,
                     page_snapshot_rel=page_snapshot_rel,
+                    prefetched=prefetched,
                 )
                 if result is None:
                     continue
@@ -835,6 +990,11 @@ class Scanner:
                 page.close()
             except Exception:
                 pass
+            for path in locals().get("prefetched", {}).values():
+                try:
+                    path.unlink(missing_ok=True)
+                except Exception:
+                    pass
 
     @staticmethod
     def _merge_candidates(
@@ -984,6 +1144,22 @@ class Scanner:
             "checks / page' to inspect every photo of this page.",
         )
 
+    def _count_faces(self, faces: list[vision_engine.Face], label: str) -> None:
+        """Record what was detected, what was judged, and what was gated."""
+        if not faces:
+            return
+        scored = vision_engine.scored_faces(faces)
+        gated = vision_engine.gated_faces(faces)
+        self.outcome.faces_detected += len(faces)
+        self.outcome.faces_scored += len(scored)
+        self.outcome.faces_gated_out += len(gated)
+        if gated and not scored:
+            reasons = sorted({r for face in gated for r in face.quality["reasons"]})
+            self.log(
+                "info",
+                f"{label}: {len(gated)} face(s) seen but not judged ({', '.join(reasons)})",
+            )
+
     def _process_image(
         self,
         context: Any,
@@ -998,6 +1174,7 @@ class Scanner:
         capture: dict[str, Any] | None = None,
         *,
         page_snapshot_rel: str | None = None,
+        prefetched: dict[str, Path] | None = None,
     ) -> ImageOutcome | None:
         url = self._absolute_url(
             candidate.get("url", ""), snapshot.get("pageUrl") or entry["url"]
@@ -1008,24 +1185,35 @@ class Scanner:
         width = int(candidate.get("w") or 0)
         height = int(candidate.get("h") or 0)
         if width and height and (width < min_dimension or height < min_dimension):
+            self.outcome.media_gated_out += 1
             return None
 
-        tmp_path = self._download(context, url, snapshot.get("pageUrl") or entry["url"])
+        prefetched = prefetched or {}
+        tmp_path = prefetched.get(url)
+        borrowed = tmp_path is not None
+        if tmp_path is None:
+            tmp_path = self._download(
+                context, url, snapshot.get("pageUrl") or entry["url"]
+            )
         if tmp_path is None:
             return None
         try:
             try:
                 image = vision_engine.load_image(tmp_path)
             except Exception:
+                self.outcome.media_gated_out += 1
                 return None
             if image.width < min_dimension or image.height < min_dimension:
+                self.outcome.media_gated_out += 1
                 return None
 
             self.outcome.images_scanned += 1
+            self.outcome.media_decoded += 1
             analysis = vision_engine.analyze_hashes(image, path=tmp_path)
             match = vision_engine.match_analysis(
                 analysis, self.vault_index, self.settings
             )
+            self.outcome.media_scored += 1
 
             face_engine_ready = vision_engine.engine_status()["face"]["available"]
             entry_for_match = (
@@ -1046,7 +1234,8 @@ class Scanner:
                 and face_engine_ready
                 and face_budget > 0
             ):
-                analysis.faces = vision_engine.detect_faces(image, max_faces=5)
+                analysis.faces = vision_engine.detect_faces(image)
+                self._count_faces(analysis.faces, label)
                 face_budget -= 1
                 face_similarity = vision_engine.best_face_similarity(
                     analysis.faces, entry_for_match
@@ -1073,7 +1262,8 @@ class Scanner:
                 self._note_face_budget(label, snapshot.get("pageUrl") or entry["url"])
 
             if match is None and face_engine_ready and face_budget > 0:
-                analysis.faces = vision_engine.detect_faces(image, max_faces=5)
+                analysis.faces = vision_engine.detect_faces(image)
+                self._count_faces(analysis.faces, label)
                 face_budget -= 1
                 if analysis.faces:
                     match = vision_engine.match_analysis(
@@ -1132,6 +1322,15 @@ class Scanner:
             image_rel = self._save_matched_image(image)
             reference_rel = self._save_reference(entry_for_match)
 
+            scores = match.get("scores") or {}
+            gated = [
+                {
+                    "bbox": [round(float(v), 1) for v in face.bbox],
+                    "reasons": face.quality.get("reasons", []),
+                    "box_px": face.quality.get("box_px"),
+                }
+                for face in vision_engine.gated_faces(analysis.faces)
+            ]
             record = database.add_match(
                 scan_id=self.scan_id,
                 vault_photo_id=int(match["vault_photo_id"]),
@@ -1161,6 +1360,24 @@ class Scanner:
                 pdq_hash=analysis.pdq or "",
                 pdq_quality=analysis.pdq_quality,
                 pdq_distance=match.get("pdq_distance"),
+                review_tier=match.get("review_tier", ""),
+                best_score=scores.get("best"),
+                second_best_score=scores.get("second_best"),
+                margin=scores.get("margin"),
+                vault_size=scores.get("vault_size"),
+                comparisons_count=scores.get("comparisons_count"),
+                score_metric=scores.get("metric", ""),
+                faces_detected=len(analysis.faces),
+                faces_scored=len(vision_engine.scored_faces(analysis.faces)),
+                gated_faces=json.dumps(gated) if gated else "",
+                scoring_model=match.get("model_id") or "",
+                coverage_json=json.dumps(
+                    self.outcome.coverage(
+                        capture_mode="user_browser_assisted"
+                        if (capture or {}).get("tier") == "browser_capture"
+                        else "automated"
+                    )
+                ),
             )
             self.outcome.matches_found += 1
             self.last_match = record
@@ -1171,17 +1388,25 @@ class Scanner:
             )
             return ImageOutcome(screenshot_rel, page_snapshot_rel, face_budget)
         finally:
-            try:
-                tmp_path.unlink(missing_ok=True)
-            except Exception:
-                pass
+            if not borrowed:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
 
     def _download(self, context: Any, url: str, page_url: str) -> Path | None:
+        path, _status = self._download_checked(context, url, page_url)
+        return path
+
+    def _download_checked(
+        self, context: Any, url: str, page_url: str
+    ) -> tuple[Path | None, int | None]:
+        """Download one image and report the HTTP status, so expiry is visible."""
         try:
             if url.startswith("data:"):
                 header, _, payload = url.partition(",")
                 if "base64" not in header:
-                    return None
+                    return None, None
                 raw = base64.b64decode(payload)
                 suffix = ".png" if "png" in header else ".jpg"
             else:
@@ -1194,12 +1419,12 @@ class Scanner:
                     },
                 )
                 if not response.ok:
-                    return None
+                    return None, int(response.status or 0)
                 content_type = (response.headers or {}).get("content-type", "").lower()
                 if content_type.startswith("image/svg"):
-                    return None
+                    return None, None
                 if content_type and not content_type.startswith("image"):
-                    return None
+                    return None, None
                 raw = response.body()
                 suffix = {
                     "image/jpeg": ".jpg",
@@ -1210,13 +1435,45 @@ class Scanner:
                     "image/avif": ".avif",
                 }.get(content_type.split(";")[0].strip(), ".img")
             if not raw or len(raw) > MAX_IMAGE_BYTES or len(raw) < 1024:
-                return None
+                return None, None
             paths.tmp_scan_dir().mkdir(parents=True, exist_ok=True)
             tmp_path = paths.tmp_scan_dir() / f"candidate_{uuid.uuid4().hex}{suffix}"
             tmp_path.write_bytes(raw)
-            return tmp_path
+            return tmp_path, 200
         except Exception:
-            return None
+            return None, None
+
+    def _prefetch_media(
+        self, context: Any, candidates: list[dict[str, Any]], page_url: str
+    ) -> dict[str, Path]:
+        """Fetch every candidate the moment it is discovered.
+
+        Signed CDN links expire in minutes, so waiting until the scoring loop
+        reaches an image can turn a real leak into a dead URL. Anything that
+        answers 401/403/410 is counted as expired and reported.
+        """
+        fetched: dict[str, Path] = {}
+        cap = int(self.settings.get("max_images_per_page", 120))
+        expired = 0
+        for candidate in candidates[:cap]:
+            url = self._absolute_url(candidate.get("url", ""), page_url)
+            if not url or url in fetched:
+                continue
+            path, status = self._download_checked(context, url, page_url)
+            if path is not None:
+                fetched[url] = path
+                self.outcome.media_fetched += 1
+            elif status in {401, 403, 410}:
+                expired += 1
+        if expired:
+            self.outcome.expired_urls += expired
+            note = (
+                f"{expired} image link(s) had already expired (HTTP 401/403/410) before "
+                "they could be downloaded — the page is showing images it will not serve."
+            )
+            self.outcome.warnings.append(note)
+            self.log("warn", note)
+        return fetched
 
     @staticmethod
     def _absolute_url(url: str, base: str) -> str:
@@ -1271,33 +1528,54 @@ class Scanner:
         return paths.to_rel(target)
 
     def _save_reference(self, vault_entry: dict[str, Any] | None) -> str | None:
-        """Copy the reference photo beside the finding.
-
-        A quick scan deletes its upload when the scan ends, so the finding has
-        to carry the photo it was compared against or the proof is incomplete.
-        """
-        source = paths.from_rel((vault_entry or {}).get("rel_path"))
-        if source is None or not source.exists():
-            return None
-        stamp = time.strftime("%Y%m%d_%H%M%S")
-        target = (
-            paths.pending_evidence_dir()
-            / f"reference_{stamp}_{uuid.uuid4().hex[:8]}.jpg"
-        )
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
-        return paths.to_rel(target)
+        return save_reference(vault_entry)
 
     def _save_matched_image(self, image: Any) -> str:
-        stamp = time.strftime("%Y%m%d_%H%M%S")
-        target = (
-            paths.pending_evidence_dir() / f"match_{stamp}_{uuid.uuid4().hex[:8]}.jpg"
-        )
-        target.parent.mkdir(parents=True, exist_ok=True)
-        copy = image.copy()
-        copy.thumbnail((2400, 2400), Image.LANCZOS)
-        copy.save(target, format="JPEG", quality=90, optimize=True)
-        return paths.to_rel(target)
+        return save_matched_image(image)
+
+
+def save_reference(vault_entry: dict[str, Any] | None) -> str | None:
+    """Copy the reference photo beside the finding.
+
+    A quick scan deletes its upload when the scan ends, so the finding has to
+    carry the photo it was compared against or the proof is incomplete.
+    """
+    source = paths.from_rel((vault_entry or {}).get("rel_path"))
+    if source is None or not source.exists():
+        return None
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    target = (
+        paths.pending_evidence_dir() / f"reference_{stamp}_{uuid.uuid4().hex[:8]}.jpg"
+    )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, target)
+    return paths.to_rel(target)
+
+
+def save_matched_image(image: Any) -> str:
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    target = (
+        paths.pending_evidence_dir() / f"match_{stamp}_{uuid.uuid4().hex[:8]}.jpg"
+    )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    copy = image.copy()
+    copy.thumbnail((2400, 2400), Image.LANCZOS)
+    copy.save(target, format="JPEG", quality=90, optimize=True)
+    return paths.to_rel(target)
+
+
+def save_capture_screenshot(data: bytes) -> str | None:
+    """Store a screenshot the parent's own browser took, as evidence."""
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    target = (
+        paths.pending_evidence_dir() / f"screenshot_{stamp}_{uuid.uuid4().hex[:8]}.png"
+    )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        target.write_bytes(data)
+    except OSError:
+        return None
+    return paths.to_rel(target)
 
 
 def parse_scan_log(log: list[dict[str, Any]] | None) -> list[dict[str, Any]]:

@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS watchlist (
     last_scan_status TEXT,
     last_scan_message TEXT,
     platform TEXT NOT NULL DEFAULT '',
+    discovered_via TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 
@@ -178,6 +179,23 @@ CREATE TABLE IF NOT EXISTS source_cursors (
     updated_at TEXT NOT NULL
 );
 
+-- Recurring-scan bookkeeping: one row per scheduled job, so a restart does not
+-- lose when a source was last visited.
+CREATE TABLE IF NOT EXISTS scheduler_state (
+    key TEXT PRIMARY KEY,
+    last_run_at TEXT,
+    last_status TEXT NOT NULL DEFAULT '',
+    last_message TEXT NOT NULL DEFAULT '',
+    next_run_at TEXT,
+    runs INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS domain_visits (
+    domain TEXT PRIMARY KEY,
+    last_visit_at TEXT NOT NULL,
+    visits INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE INDEX IF NOT EXISTS idx_matches_discovered ON matches(discovered_at DESC);
 CREATE INDEX IF NOT EXISTS idx_matches_status ON matches(status);
 CREATE INDEX IF NOT EXISTS idx_matches_vault ON matches(vault_photo_id);
@@ -220,6 +238,18 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # (512-d, non-commercial weights) or OpenCV YuNet+SFace (128-d, MIT +
     # Apache-2.0). Vectors from the two are never compared with each other.
     "face_engine": "insightface",
+    # Face quality gates: a face that is too small, too soft or too far turned
+    # cannot be compared honestly, so it is reported as gated instead of scored.
+    "face_min_pixels": 64,
+    "face_min_sharpness": 30.0,
+    "face_max_yaw": 40.0,
+    "face_max_pitch": 35.0,
+    "face_min_det_score": 0.55,
+    "max_faces_per_image": 15,
+    # A face score is only called a strong lead when it clears this bar *and*
+    # the runner-up vault photo trails by the margin floor.
+    "high_review_threshold": 0.60,
+    "margin_floor": 0.05,
     # Optional DINOv2 pack: surfaces heavy crops/rotations as leads to verify.
     "use_visual_leads": False,
     "visual_similarity_threshold": 0.80,
@@ -228,6 +258,20 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Automatic discovery: reverse-image engines answer only if the photo is
     # uploaded to them, so that stays off until the parent says yes.
     "allow_photo_upload_for_search": False,
+    # Text-only discovery: search pages for the parent's own keywords. No image
+    # is ever uploaded; only the words the parent typed leave the machine.
+    "text_pivot_engines": "duckduckgo",
+    "searxng_url": "",
+    "text_pivot_max_results": 20,
+    # The words the parent is willing to search for: a school name, a club tag,
+    # a public handle. Images are never uploaded; only these words leave.
+    "text_pivot_keywords": "",
+    # Recurring scans. Off until the parent switches it on.
+    "scheduler_enabled": False,
+    "scheduler_interval_minutes": 360,
+    # Browser stack: "auto" prefers Camoufox when installed, else Chromium.
+    "browser_engine": "auto",
+    "browser_humanize": True,
     "discovery_max_pages": 40,
     "discovery_max_candidates": 400,
     # Set once the default site catalogue has been written, so "Clear all"
@@ -326,13 +370,15 @@ def _seed_sites(conn: sqlite3.Connection) -> None:
 def _migrate(conn: sqlite3.Connection) -> None:
     """Add columns introduced after the first release without losing data."""
     additions = {
-        "watchlist": (("platform", "TEXT NOT NULL DEFAULT ''"),),
+        "watchlist": (
+            ("platform", "TEXT NOT NULL DEFAULT ''"),
+            ("discovered_via", "TEXT NOT NULL DEFAULT ''"),
+        ),
         "vault_photos": (
             ("ephemeral", "INTEGER NOT NULL DEFAULT 0"),
             ("pdq_hash", "TEXT NOT NULL DEFAULT ''"),
             ("pdq_quality", "REAL"),
         ),
-        "face_embeddings": (("engine", "TEXT NOT NULL DEFAULT 'insightface'"),),
         "sites": (
             ("last_walked", "INTEGER NOT NULL DEFAULT 0"),
             ("last_walk_total", "INTEGER"),
@@ -351,6 +397,22 @@ def _migrate(conn: sqlite3.Connection) -> None:
             ("pdq_hash", "TEXT NOT NULL DEFAULT ''"),
             ("ots_rel", "TEXT"),
             ("snapshot_rel", "TEXT"),
+            ("review_tier", "TEXT NOT NULL DEFAULT ''"),
+            ("best_score", "REAL"),
+            ("second_best_score", "REAL"),
+            ("margin", "REAL"),
+            ("vault_size", "INTEGER"),
+            ("comparisons_count", "INTEGER"),
+            ("score_metric", "TEXT NOT NULL DEFAULT ''"),
+            ("faces_detected", "INTEGER"),
+            ("faces_scored", "INTEGER"),
+            ("gated_faces", "TEXT NOT NULL DEFAULT ''"),
+            ("scoring_model", "TEXT NOT NULL DEFAULT ''"),
+            ("coverage_json", "TEXT NOT NULL DEFAULT ''"),
+        ),
+        "face_embeddings": (
+            ("engine", "TEXT NOT NULL DEFAULT 'insightface'"),
+            ("model", "TEXT NOT NULL DEFAULT ''"),
         ),
     }
     for table, columns in additions.items():
@@ -510,6 +572,34 @@ def _validated_settings(raw: dict[str, Any]) -> dict[str, Any]:
     )
     raw["notarize_bundles"] = bool(raw.get("notarize_bundles", False))
     raw["use_visual_leads"] = bool(raw.get("use_visual_leads", False))
+    raw["face_min_pixels"] = int(min(512, max(16, int(raw.get("face_min_pixels", 64)))))
+    raw["max_faces_per_image"] = int(
+        min(64, max(1, int(raw.get("max_faces_per_image", 15))))
+    )
+    raw["face_min_sharpness"] = round(
+        min(1000.0, max(0.0, float(raw.get("face_min_sharpness", 30.0)))), 2
+    )
+    raw["face_max_yaw"] = round(
+        min(90.0, max(0.0, float(raw.get("face_max_yaw", 40.0)))), 1
+    )
+    raw["face_max_pitch"] = round(
+        min(90.0, max(0.0, float(raw.get("face_max_pitch", 35.0)))), 1
+    )
+    raw["face_min_det_score"] = round(
+        min(0.99, max(0.0, float(raw.get("face_min_det_score", 0.55)))), 3
+    )
+    raw["high_review_threshold"] = round(
+        min(0.95, max(0.30, float(raw.get("high_review_threshold", 0.60)))), 3
+    )
+    raw["margin_floor"] = round(
+        min(0.50, max(0.0, float(raw.get("margin_floor", 0.05)))), 3
+    )
+    raw["scheduler_interval_minutes"] = int(
+        min(10080, max(5, int(raw.get("scheduler_interval_minutes", 360))))
+    )
+    raw["text_pivot_max_results"] = int(
+        min(100, max(1, int(raw.get("text_pivot_max_results", 20))))
+    )
     raw["visual_similarity_threshold"] = round(
         min(0.95, max(0.60, float(raw.get("visual_similarity_threshold", 0.80)))), 3
     )
@@ -786,19 +876,36 @@ def vault_index() -> list[dict[str, Any]]:
                 }
             )
         for row in conn.execute(
-            "SELECT vault_photo_id, embedding, det_score, engine FROM face_embeddings"
+            "SELECT vault_photo_id, embedding, det_score, engine, model"
+            " FROM face_embeddings"
         ):
             entry = index.get(row["vault_photo_id"])
             if entry is None:
                 continue
+            vector = np.frombuffer(row["embedding"], dtype="float32").copy()
+            engine = row["engine"] or "insightface"
             entry["embeddings"].append(
                 {
-                    "vector": np.frombuffer(row["embedding"], dtype="float32").copy(),
+                    "vector": vector,
                     "det_score": row["det_score"],
-                    "engine": row["engine"] or "insightface",
+                    "engine": engine,
+                    "model_id": row["model"] or _default_model_id(engine),
+                    "dim": int(vector.size),
                 }
             )
     return list(index.values())
+
+
+def _default_model_id(engine: str) -> str:
+    """Provenance for vectors stored before the model was recorded."""
+    if engine == "opencv":
+        return "opencv:sface"
+    try:
+        import vision_engine
+
+        return f"insightface:{vision_engine.face_model_name()}"
+    except Exception:  # pragma: no cover - import cycle guard
+        return "insightface:buffalo_s"
 
 
 def replace_faces(
@@ -814,8 +921,8 @@ def replace_faces(
         for face in faces:
             conn.execute(
                 "INSERT INTO face_embeddings"
-                " (vault_photo_id, embedding, det_score, bbox, created_at, engine)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
+                " (vault_photo_id, embedding, det_score, bbox, created_at, engine,"
+                " model) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
                     photo_id,
                     face["embedding"].astype("float32").tobytes(),
@@ -823,6 +930,7 @@ def replace_faces(
                     json.dumps([round(float(v), 1) for v in face.get("bbox", [])]),
                     now,
                     engine,
+                    face.get("model_id") or _default_model_id(engine),
                 ),
             )
         conn.execute(
@@ -859,12 +967,15 @@ def get_watchlist_entry(entry_id: int) -> dict[str, Any] | None:
         )
 
 
-def add_watchlist_entry(label: str, url: str, platform: str = "") -> dict[str, Any]:
+def add_watchlist_entry(
+    label: str, url: str, platform: str = "", *, discovered_via: str = ""
+) -> dict[str, Any]:
     with connect() as conn:
         cur = conn.execute(
-            "INSERT INTO watchlist (label, url, active, platform, created_at)"
-            " VALUES (?, ?, 1, ?, ?)",
-            (label, url, platform, utcnow()),
+            "INSERT INTO watchlist"
+            " (label, url, active, platform, discovered_via, created_at)"
+            " VALUES (?, ?, 1, ?, ?, ?)",
+            (label, url, platform, discovered_via or "", utcnow()),
         )
         return _row(
             conn.execute(
@@ -1114,6 +1225,18 @@ def add_match(**fields: Any) -> dict[str, Any]:
         "pdq_distance",
         "pdq_quality",
         "pdq_hash",
+        "review_tier",
+        "best_score",
+        "second_best_score",
+        "margin",
+        "vault_size",
+        "comparisons_count",
+        "score_metric",
+        "faces_detected",
+        "faces_scored",
+        "gated_faces",
+        "scoring_model",
+        "coverage_json",
     }
     payload = {key: fields.get(key) for key in columns}
     for key in (
@@ -1129,6 +1252,11 @@ def add_match(**fields: Any) -> dict[str, Any]:
         "found_phash",
         "capture_policy",
         "pdq_hash",
+        "review_tier",
+        "score_metric",
+        "gated_faces",
+        "scoring_model",
+        "coverage_json",
     ):
         payload[key] = payload[key] or ""
     payload["match_type"] = payload["match_type"] or "unknown"
@@ -1511,3 +1639,85 @@ def source_health() -> list[dict[str, Any]]:
         item.update({"status": status, "hint": hint})
         report.append(item)
     return report
+
+
+# --------------------------------------------------------------------------- #
+# Per-domain politeness
+# --------------------------------------------------------------------------- #
+def note_domain_visit(domain: str) -> None:
+    """Remember when a domain was last visited, so the next visit can wait."""
+    if not domain:
+        return
+    now = utcnow()
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO domain_visits (domain, last_visit_at, visits)"
+            " VALUES (?, ?, 1)"
+            " ON CONFLICT(domain) DO UPDATE SET"
+            "   last_visit_at = excluded.last_visit_at,"
+            "   visits = domain_visits.visits + 1",
+            (domain, now),
+        )
+
+
+def last_domain_visit(domain: str) -> str | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT last_visit_at FROM domain_visits WHERE domain = ?", (domain,)
+        ).fetchone()
+    return row["last_visit_at"] if row else None
+
+
+def domain_visits(limit: int = 100) -> list[dict[str, Any]]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT domain, last_visit_at, visits FROM domain_visits"
+            " ORDER BY last_visit_at DESC LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+# --------------------------------------------------------------------------- #
+# Scheduler bookkeeping
+# --------------------------------------------------------------------------- #
+def scheduler_state() -> dict[str, dict[str, Any]]:
+    with connect() as conn:
+        rows = conn.execute("SELECT * FROM scheduler_state").fetchall()
+    return {row["key"]: dict(row) for row in rows}
+
+
+def record_scheduler_run(
+    key: str,
+    *,
+    status: str,
+    message: str = "",
+    next_run_at: str | None = None,
+) -> None:
+    now = utcnow()
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO scheduler_state"
+            " (key, last_run_at, last_status, last_message, next_run_at, runs)"
+            " VALUES (?, ?, ?, ?, ?, 1)"
+            " ON CONFLICT(key) DO UPDATE SET"
+            "   last_run_at = excluded.last_run_at,"
+            "   last_status = excluded.last_status,"
+            "   last_message = excluded.last_message,"
+            "   next_run_at = excluded.next_run_at,"
+            "   runs = scheduler_state.runs + 1",
+            (key, now, status, message, next_run_at),
+        )
+
+
+def due_scheduled_key(key: str, interval_minutes: int) -> bool:
+    state = scheduler_state().get(key)
+    if not state or not state.get("last_run_at"):
+        return True
+    from datetime import datetime, timedelta
+
+    try:
+        last = datetime.fromisoformat(str(state["last_run_at"]).replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    return datetime.now(UTC) >= last + timedelta(minutes=max(5, interval_minutes))

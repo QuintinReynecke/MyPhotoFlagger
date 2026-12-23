@@ -60,6 +60,83 @@ class SessionError(RuntimeError):
     pass
 
 
+# --------------------------------------------------------------------------- #
+# Browser engine: Camoufox (anti-detect Firefox) when installed, else Chromium
+# --------------------------------------------------------------------------- #
+# Camoufox changes its fingerprint surface between releases, so the version is
+# pinned: an unexpected build is reported instead of silently trusted.
+CAMOUFOX_PINNED_VERSION = "0.4"
+BROWSER_ENGINES = ("auto", "camoufox", "chromium")
+
+
+def camoufox_status() -> dict[str, Any]:
+    """Is Camoufox installed, and does it match the pinned major version?"""
+    try:
+        import camoufox
+    except Exception as exc:
+        return {
+            "available": False,
+            "version": None,
+            "pinned": CAMOUFOX_PINNED_VERSION,
+            "matches_pin": False,
+            "detail": f"Camoufox is not installed ({type(exc).__name__}).",
+        }
+    version = ""
+    try:
+        from importlib.metadata import version as dist_version
+
+        version = dist_version("camoufox")
+    except Exception:
+        version = str(getattr(camoufox, "__version__", "") or "")
+    matches = bool(version) and version.split(".")[0] == CAMOUFOX_PINNED_VERSION
+    return {
+        "available": True,
+        "version": version or "unknown",
+        "pinned": CAMOUFOX_PINNED_VERSION,
+        "matches_pin": matches,
+        "detail": (
+            "Camoufox is installed and matches the pinned version."
+            if matches
+            else f"Camoufox {version or 'unknown'} differs from the pinned "
+            f"{CAMOUFOX_PINNED_VERSION}.x; fingerprints may change between releases."
+        ),
+    }
+
+
+def resolve_engine(settings: dict[str, Any]) -> str:
+    """Which engine a scan will actually use, given the setting and the host."""
+    chosen = str((settings or {}).get("browser_engine") or "auto").strip().lower()
+    if chosen not in BROWSER_ENGINES:
+        chosen = "auto"
+    if chosen == "camoufox":
+        return "camoufox" if camoufox_status()["available"] else "chromium"
+    if chosen == "chromium":
+        return "chromium"
+    return "camoufox" if camoufox_status()["available"] else "chromium"
+
+
+def launch_camoufox(settings: dict[str, Any], *, headless: bool) -> tuple[Any, Any]:
+    """Start Camoufox and return ``(browser, context)``.
+
+    ``humanize=True`` adds human-like mouse movement, and the OS fingerprint is
+    limited to desktop Windows/macOS so the parent looks like an ordinary
+    visitor rather than a headless datacentre client.
+    """
+    from camoufox.sync_api import Camoufox
+
+    options: dict[str, Any] = {
+        "headless": headless,
+        "os": ["windows", "macos"],
+        "humanize": bool(settings.get("browser_humanize", True)),
+        "locale": "en-US",
+    }
+    manager = Camoufox(**options)
+    browser = manager.__enter__()
+    context = browser.new_context()
+    context.add_init_script(_STEALTH)
+    return manager, context
+
+
 def profile_dir() -> Path:
     return paths.data_dir() / "browser_profile"
 
@@ -194,12 +271,30 @@ def build_context(
     use_own_session = bool(settings.get("use_own_session"))
     if headless is None:
         headless = not bool(settings.get("session_headful"))
+    engine = resolve_engine(settings)
     info: dict[str, Any] = {
         "mode": "anonymous",
         "own_session": use_own_session,
         "cookies_imported": 0,
         "headless": headless,
+        "engine": engine,
     }
+
+    if engine == "camoufox" and not use_own_session:
+        try:
+            manager, context = launch_camoufox(settings, headless=headless)
+            info["cookies_imported"] = _import_cookies(context, settings)
+            if info["cookies_imported"]:
+                info["mode"] = "cookies-file"
+            status = camoufox_status()
+            if not status["matches_pin"]:
+                logger.warning("%s", status["detail"])
+                info["engine_warning"] = status["detail"]
+            return manager, context, info
+        except Exception as exc:  # pragma: no cover - host specific
+            logger.warning("Camoufox could not start (%s); falling back to Chromium", exc)
+            info["engine"] = "chromium"
+            info["engine_warning"] = f"Camoufox could not start: {exc}"
 
     if use_own_session:
         directory = profile_dir()

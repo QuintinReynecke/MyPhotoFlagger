@@ -186,7 +186,7 @@ def test_fully_blocked_page_reports_login_wall(social_site, vaulted_child):
 
     stored = database.get_watchlist_entry(entry["id"])
     assert runner.outcome.matches_found == 0
-    assert stored["last_scan_status"] == "login_wall"
+    assert stored["last_scan_status"] == "blocked_auth"
     assert "Login wall encountered - partial scan" in stored["last_scan_message"]
 
 

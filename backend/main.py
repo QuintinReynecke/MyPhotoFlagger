@@ -19,19 +19,31 @@ import browser as browser_module
 import database
 import discovery as discovery_module
 import evidence
+import ingest as ingest_module
 import models
 import paths
 import platforms
 import probe as probe_module
 import scanner as scanner_module
+import scheduler as scheduler_module
 import self_test
 import session as session_module
 import sources
+import text_pivot
 import vision_engine
-from fastapi import Body, FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import (
+    Body,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+)
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
@@ -206,9 +218,19 @@ class ScanManager:
                 log=self.snapshot()["log"],
             )
             with self._lock:
-                state = {"completed": "finished", "stopped": "stopped"}.get(
-                    status, status
-                )
+                # Job state and per-source state are different vocabularies: the
+                # job finished even when a source was blocked.
+                state = {
+                    "complete": "finished",
+                    "partial": "finished",
+                    "blocked_auth": "finished",
+                    "blocked_robots": "finished",
+                    "empty": "finished",
+                    "browser_assisted": "finished",
+                    "completed": "finished",
+                    "stopped": "stopped",
+                    "error": "error",
+                }.get(status, status)
                 self._status.update(
                     {
                         "state": state,
@@ -218,6 +240,7 @@ class ScanManager:
                         "images_scanned": outcome.images_scanned,
                         "matches_found": outcome.matches_found,
                         "login_walls": outcome.login_walls,
+                        "coverage": outcome.coverage(),
                         "current_label": "",
                         "current_url": "",
                     }
@@ -285,8 +308,10 @@ async def lifespan(_: FastAPI):
     threading.Thread(
         target=backfill_vault_index, name="kidguard-backfill", daemon=True
     ).start()
+    scheduler.start()
     logger.info("KidGuard Local ready — data folder: %s", paths.data_dir())
     yield
+    scheduler.stop()
     scan_manager.stop()
 
 
@@ -302,6 +327,28 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# The bookmarklet posts from whatever page the parent is on, so the ingest
+# routes answer preflights from any origin. The per-install bearer token, not the
+# origin, is what authorises a capture — and only this machine may connect.
+_INGEST_CORS = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Headers": "authorization, content-type, x-kidguard-token",
+    "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
+    "Access-Control-Max-Age": "600",
+}
+
+
+@app.middleware("http")
+async def ingest_cors(request: Request, call_next: Any) -> Response:
+    if not request.url.path.startswith("/api/ingest/"):
+        return await call_next(request)
+    if request.method == "OPTIONS":
+        return Response(status_code=204, headers=_INGEST_CORS)
+    response = await call_next(request)
+    response.headers.update(_INGEST_CORS)
+    return response
 
 
 # --------------------------------------------------------------------------- #
@@ -1035,6 +1082,163 @@ def scan_status() -> dict[str, Any]:
 @app.get("/api/scans")
 def scan_history(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
     return {"scans": database.list_scans(limit)}
+
+
+# --------------------------------------------------------------------------- #
+# Recurring work: a background scheduler and text-only discovery
+# --------------------------------------------------------------------------- #
+def _scheduled_scan() -> dict[str, Any]:
+    """Start one full watchlist scan the way the Run button does."""
+    entries = [entry for entry in database.list_watchlist() if entry["active"]]
+    if not entries:
+        return {"status": "empty", "message": "No active watchlist URLs."}
+    if scan_manager.is_running():
+        return {"status": "busy", "message": "A scan is already running."}
+    scan_id = scan_manager.start(entries)
+    return {
+        "status": "started",
+        "message": f"Scheduled scan #{scan_id} started over {len(entries)} source(s).",
+    }
+
+
+def _scheduled_discovery() -> dict[str, Any]:
+    keywords = str(database.get_settings().get("text_pivot_keywords") or "").strip()
+    if not keywords:
+        return {"status": "skipped", "message": "No text-pivot keywords are set."}
+    report = text_pivot.run(keywords)
+    return {
+        "status": "error" if report["errors"] and not report["results"] else "ok",
+        "message": (
+            f"{len(report['results'])} result(s), {report['queued']} queued"
+            + (f" ({report['errors'][0]})" if report["errors"] else "")
+        ),
+    }
+
+
+scheduler = scheduler_module.Scheduler(
+    run_scans=_scheduled_scan,
+    run_discovery=_scheduled_discovery,
+    is_busy=lambda: scan_manager.is_running()
+    or discovery_module.discovery_manager.is_running(),
+)
+
+
+@app.get("/api/scheduler")
+def scheduler_status() -> dict[str, Any]:
+    return scheduler.status()
+
+
+@app.post("/api/scheduler/run")
+async def scheduler_run_now() -> dict[str, Any]:
+    return await run_in_threadpool(scheduler.run_once, force=True)
+
+
+@app.get("/api/text-pivot")
+def text_pivot_status() -> dict[str, Any]:
+    settings = database.get_settings()
+    return {
+        "engines": text_pivot.engines(settings),
+        "keywords": str(settings.get("text_pivot_keywords") or ""),
+        "max_results": int(settings.get("text_pivot_max_results", 20)),
+        "privacy": (
+            "Only the words you type are sent to the search engine. Your child's "
+            "photo is never uploaded anywhere."
+        ),
+    }
+
+
+@app.post("/api/text-pivot")
+async def text_pivot_run(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    keywords = str(payload.get("keywords") or "").strip()
+    if not keywords:
+        keywords = str(database.get_settings().get("text_pivot_keywords") or "")
+    if not keywords.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Type at least one keyword (a school name, a club tag, a handle).",
+        )
+    report = await run_in_threadpool(
+        text_pivot.run, keywords, queue=bool(payload.get("queue", True))
+    )
+    return report
+
+
+# --------------------------------------------------------------------------- #
+# Local ingestion: the parent's own browser, and saved pages
+# --------------------------------------------------------------------------- #
+def _require_local_caller(request: Request) -> None:
+    host = request.client.host if request.client else None
+    if not ingest_module.is_local_client(host):
+        raise HTTPException(
+            status_code=403,
+            detail="Ingestion is only available to programs running on this machine.",
+        )
+
+
+def _require_ingest_token(request: Request) -> None:
+    header = request.headers.get("authorization") or request.headers.get("x-kidguard-token")
+    if not ingest_module.token_matches(header):
+        raise HTTPException(
+            status_code=401,
+            detail=(
+                "Missing or wrong local token. Open KidGuard, copy the token from "
+                "the Browser Capture panel, and paste it into the extension."
+            ),
+        )
+
+
+@app.get("/api/ingest")
+def ingest_status(request: Request) -> dict[str, Any]:
+    _require_local_caller(request)
+    return ingest_module.status()
+
+
+@app.post("/api/ingest/browser-capture")
+def ingest_browser_capture(
+    request: Request, payload: dict[str, Any] = Body(...)
+) -> dict[str, Any]:
+    _require_local_caller(request)
+    _require_ingest_token(request)
+    try:
+        return ingest_module.process_capture(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/ingest/archive")
+async def ingest_archive(
+    request: Request,
+    file: UploadFile = File(...),
+    platform: str = Form(default=""),
+    label: str = Form(default=""),
+) -> dict[str, Any]:
+    _require_local_caller(request)
+    _require_ingest_token(request)
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="The uploaded archive is empty.")
+    if len(data) > 200 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Archives over 200 MB are refused.")
+    saved = ingest_module.save_upload(data, file.filename or "upload")
+    try:
+        return await run_in_threadpool(
+            ingest_module.process_archive, saved, platform=platform, label=label
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        saved.unlink(missing_ok=True)
+
+
+@app.get("/api/ingest/bookmarklet.js", include_in_schema=False)
+def ingest_bookmarklet() -> Response:
+    script = paths.PROJECT_DIR / "extension" / "bookmarklet.js"
+    if not script.exists():
+        raise HTTPException(status_code=404, detail="bookmarklet.js is missing")
+    return Response(
+        content=script.read_text(encoding="utf-8"),
+        media_type="application/javascript",
+    )
 
 
 # --------------------------------------------------------------------------- #

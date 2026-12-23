@@ -395,11 +395,11 @@ def test_scan_history_and_stats_after_scan(client, matching_site, face_a):
             break
         time.sleep(0.5)
     history = client.get("/api/scans").json()["scans"]
-    assert history and history[0]["status"] == "completed"
+    assert history and history[0]["status"] == "complete"
     assert history[0]["images_scanned"] >= 1
     stats = client.get("/api/stats").json()
     assert stats["vault_photos"] == 1
-    assert stats["last_scan"]["status"] == "completed"
+    assert stats["last_scan"]["status"] == "complete"
 
 
 def test_test_pipeline_endpoint(client):
