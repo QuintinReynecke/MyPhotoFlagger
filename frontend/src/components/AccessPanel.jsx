@@ -138,7 +138,9 @@ export default function AccessPanel({ onFound }) {
       });
       if (body.matched) {
         toast.push(
-          `Match found (${body.match.confidence.toFixed(1)}%) — open Matches to verify it.`,
+          body.already_flagged
+            ? `Already in your findings (${body.match.confidence.toFixed(1)}%) — nothing new to review.`
+            : `Match found (${body.match.confidence.toFixed(1)}%) — open Matches to verify it.`,
           "error",
         );
         setImage({ url: "", pageUrl: "", label: "" });

@@ -1113,6 +1113,9 @@ class Scanner:
                 )
             if existing:
                 self.outcome.duplicates += 1
+                # Keep the earlier finding reachable: a parent who pastes a link
+                # must hear "already in your list", not "no match".
+                self.last_match = existing
                 self.log(
                     "info",
                     f"{label}: already flagged earlier (finding #{existing['id']}) — not duplicated",
@@ -1367,6 +1370,7 @@ def manual_scan_image(
             return {
                 "matched": worker.last_match is not None,
                 "match": worker.last_match,
+                "already_flagged": worker.outcome.duplicates > 0,
                 "images_checked": worker.outcome.images_scanned,
                 "session": session["mode"],
             }

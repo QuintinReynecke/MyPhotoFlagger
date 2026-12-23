@@ -240,6 +240,24 @@ def test_manual_image_scan_creates_a_finding(client, social_site, vaulted_child)
     assert body["match"]["watchlist_label"] == "Pasted from my browser"
 
 
+def test_manual_image_scan_of_a_known_leak_points_at_the_finding(
+    client, social_site, vaulted_child
+):
+    """Pasting the same link twice must not read as "no match"."""
+    payload = {
+        "url": f"{social_site}/photos/leak_edited.jpg",
+        "page_url": f"{social_site}/feed.html",
+        "label": "Pasted from my browser",
+    }
+    first = client.post("/api/scans/image", json=payload).json()
+    second = client.post("/api/scans/image", json=payload).json()
+
+    assert first["matched"] is True and first["already_flagged"] is False
+    assert second["matched"] is True
+    assert second["already_flagged"] is True
+    assert second["match"]["id"] == first["match"]["id"]
+
+
 def test_manual_image_scan_needs_a_vault_photo(client, social_site):
     response = client.post(
         "/api/scans/image", json={"url": f"{social_site}/photos/leak_edited.jpg"}
