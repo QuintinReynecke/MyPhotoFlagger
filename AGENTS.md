@@ -9,6 +9,10 @@ React/Vite/Tailwind dashboard. Nothing may leave the machine: no cloud APIs, no 
 - `backend/database.py` — SQLite schema/CRUD (`data/kidguard.db`), settings, dedupe helpers.
 - `backend/vision_engine.py` — pHash + InsightFace `buffalo_s` embeddings + match decision rules.
 - `backend/scanner.py` — Playwright scan loop: scroll, collect `<img>`, download, match, evidence.
+- `backend/platforms.py` — per-platform scan plans + HTML/JSON image extraction (Facebook,
+  Instagram, TikTok, X, Reddit, Pinterest, YouTube, generic web), login-wall signals, account hints.
+- `backend/browser.py` — Chromium launch/context, own-session profile + cookies, media/font routing.
+- `backend/probe.py` — `POST /api/platforms/probe`: what an anonymous visitor can reach.
 - `backend/evidence.py` — evidence folders, verification locking, reports, zip bundles.
 - `backend/self_test.py` — in-app engine self-test (`POST /api/test-pipeline`).
 - `backend/paths.py` — every filesystem path (honours `KIDGUARD_DATA_DIR`, `KIDGUARD_DB_PATH`).
@@ -27,7 +31,7 @@ React/Vite/Tailwind dashboard. Nothing may leave the machine: no cloud APIs, no 
 # frontend
 cd frontend && npm install && npm run build   # npm run dev proxies /api -> :8000
 
-# tests (52 tests; ~40 s because scanner tests drive real Chromium)
+# tests (~50 s because scanner tests drive real Chromium)
 .venv/bin/python -m pytest -q
 
 # lint/format (config in pyproject.toml)
@@ -38,8 +42,17 @@ cd frontend && npm install && npm run build   # npm run dev proxies /api -> :800
 
 - **Never add network calls beyond the scanned page.** Model download (`~/.insightface/models`) is
   the only non-scan outbound request and happens once.
-- **Match dedupe** is keyed on `(vault_photo_id, image_url, page_url)` via
-  `database.find_match_by_image`; dismissed findings are skipped by `database.is_dismissed`.
+- **Match dedupe** is keyed on `(vault_photo_id, page_url)` plus a query-stripped image URL
+  (`database.normalize_media_url`) because CDN tokens rotate — otherwise every re-scan of a TikTok
+  or Facebook post duplicates the finding. Dismissed findings are skipped by `is_dismissed`.
+- **Platform scan plans are tiered** (`platforms.plan`): plugin/embed/JSON views first, then the
+  site's own page, then the lightweight mobile view. `Scanner._scan_entry` stops at the first tier
+  that actually checked images; a login wall only makes a scan `partial`/`login_wall` when it hid
+  the content and the tier was the site's own page (plugin/embed chrome always shows "log in").
+- **Social adapters are pure functions** (`extract_html`/`extract_json`/`account_hint`/
+  `account_from_url`) — keep them testable without a browser; `tests/test_platforms.py` covers them.
+- **`entry["platform"]` overrides detection** for a watchlist row (used by tests to point an
+  adapter at a local fixture server).
 - **Evidence lifecycle:** `pending/` → `verified/match_<id>/` on verification; deleting a match
   removes its evidence folder. Bundle export (`?kind=bundle`) must stay gated on `status == "verified"` (409 otherwise).
 - **Scan status is in memory.** After a restart `ScanManager.snapshot()` falls back to the last row

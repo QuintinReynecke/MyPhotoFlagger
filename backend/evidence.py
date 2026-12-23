@@ -52,6 +52,7 @@ def build_metadata(match: dict[str, Any]) -> dict[str, Any]:
             "sha256": sha256_of(reference) if reference else None,
         },
         "found_at": {
+            "platform": match.get("platform"),
             "account_or_site": match.get("account_name"),
             "watchlist_label": match.get("watchlist_label"),
             "page_title": match.get("page_title"),
@@ -59,6 +60,7 @@ def build_metadata(match: dict[str, Any]) -> dict[str, Any]:
             "domain": match.get("domain"),
             "image_url": match.get("image_url"),
             "discovered_at": match.get("discovered_at"),
+            "captured_via": _captured_via(match),
         },
         "match_analysis": {
             "type": match.get("match_type"),
@@ -81,6 +83,25 @@ def build_metadata(match: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_TIER_TEXT = {
+    "public": "the public page itself",
+    "plugin": "the platform's public page/post plugin (no login)",
+    "embed": "the platform's public embed view (no login)",
+    "mobile": "the lightweight mobile view",
+    "json": "the platform's public JSON listing (no login)",
+    "manual": "an image URL the owner copied from their own browser",
+}
+
+
+def _captured_via(match: dict[str, Any]) -> dict[str, Any]:
+    tier = match.get("capture_tier") or "public"
+    return {
+        "method": _TIER_TEXT.get(tier, tier),
+        "tier": tier,
+        "scanned_url": match.get("scan_url") or match.get("page_url"),
+    }
+
+
 def build_report(match: dict[str, Any]) -> str:
     metadata = build_metadata(match)
     found = metadata["found_at"]
@@ -97,6 +118,7 @@ def build_report(match: dict[str, Any]) -> str:
             "",
             "WHO PUBLISHED THE PHOTO",
             f"  Account / site .... {found['account_or_site'] or 'unknown'}",
+            f"  Platform .......... {found['platform'] or 'general web'}",
             f"  Watchlist label ... {found['watchlist_label'] or 'n/a'}",
             f"  Domain ............ {found['domain']}",
             "",
@@ -105,6 +127,8 @@ def build_report(match: dict[str, Any]) -> str:
             f"  Page URL .......... {found['page_url']}",
             f"  Image URL ......... {found['image_url']}",
             f"  Discovered at ..... {found['discovered_at']}",
+            f"  Captured via ...... {found['captured_via']['method']}",
+            f"  Scanned URL ....... {found['captured_via']['scanned_url']}",
             "",
             "WHY IT MATCHED",
             f"  Match type ........ {analysis['type']}",

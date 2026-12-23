@@ -300,6 +300,26 @@ export default function MatchReviewTable({ onChanged, highlightId }) {
   );
 }
 
+const PLATFORM_LABEL = {
+  facebook: "Facebook",
+  instagram: "Instagram",
+  tiktok: "TikTok",
+  twitter: "X",
+  reddit: "Reddit",
+  pinterest: "Pinterest",
+  youtube: "YouTube",
+  web: "Website",
+};
+
+const CAPTURE_LABEL = {
+  public: "public page",
+  plugin: "public plugin",
+  embed: "public embed",
+  mobile: "mobile view",
+  json: "public JSON",
+  manual: "pasted image link",
+};
+
 function MatchCard({ match, busy, highlighted, onReview, onScreenshot, onReport, onLightbox }) {
   const meta = typeMeta(match.match_type);
   const status = STATUS_META[match.status] || STATUS_META.pending;
@@ -318,6 +338,14 @@ function MatchCard({ match, busy, highlighted, onReview, onScreenshot, onReport,
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone={meta.tone} icon={meta.icon}>{meta.label}</Badge>
             <Badge tone={status.tone}>{status.label}</Badge>
+            {match.platform ? (
+              <Badge tone="neutral" icon="globe">
+                {PLATFORM_LABEL[match.platform] || match.platform}
+              </Badge>
+            ) : null}
+            {match.capture_tier ? (
+              <span className="text-[11px] text-ink-faint">via {CAPTURE_LABEL[match.capture_tier] || match.capture_tier}</span>
+            ) : null}
             <span className="text-[11px] text-ink-faint">#{match.id}</span>
           </div>
           <p className="mt-1.5 flex flex-wrap items-baseline gap-x-2 text-[15px] font-semibold text-ink">

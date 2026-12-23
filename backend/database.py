@@ -12,6 +12,7 @@ import sqlite3
 from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlparse
 
 import paths
 
@@ -45,6 +46,7 @@ CREATE TABLE IF NOT EXISTS watchlist (
     last_scanned_at TEXT,
     last_scan_status TEXT,
     last_scan_message TEXT,
+    platform TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 
@@ -84,7 +86,10 @@ CREATE TABLE IF NOT EXISTS matches (
     discovered_at TEXT NOT NULL,
     reviewed_at TEXT,
     evidence_dir TEXT,
-    bundle_rel TEXT
+    bundle_rel TEXT,
+    platform TEXT NOT NULL DEFAULT '',
+    scan_url TEXT NOT NULL DEFAULT '',
+    capture_tier TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS dismissed (
@@ -123,6 +128,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Randomised delay window (seconds) between page visits.
     "page_delay_min": 1.0,
     "page_delay_max": 2.0,
+    # Optional local session: reuse the parent's own logged-in browser profile
+    # (kept in data/browser_profile) or a Netscape cookies.txt export.
+    "use_own_session": False,
+    "session_headful": False,
+    "session_cookies_file": "",
 }
 
 MATCH_STATUSES = ("pending", "verified", "false_positive")
@@ -153,11 +163,32 @@ def init_db() -> None:
     paths.ensure_dirs()
     with connect() as conn:
         conn.executescript(SCHEMA)
+        _migrate(conn)
         for key, value in DEFAULT_SETTINGS.items():
             conn.execute(
                 "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING",
                 (key, json.dumps(value)),
             )
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Add columns introduced after the first release without losing data."""
+    additions = {
+        "matches": (
+            ("platform", "TEXT NOT NULL DEFAULT ''"),
+            ("scan_url", "TEXT NOT NULL DEFAULT ''"),
+            ("capture_tier", "TEXT NOT NULL DEFAULT ''"),
+        ),
+        "watchlist": (("platform", "TEXT NOT NULL DEFAULT ''"),),
+    }
+    for table, columns in additions.items():
+        existing = {
+            row["name"]
+            for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        for name, ddl in columns:
+            if name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
 
 
 def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -202,6 +233,9 @@ def _validated_settings(raw: dict[str, Any]) -> dict[str, Any]:
     raw["page_delay_max"] = round(
         min(60.0, max(raw["page_delay_min"], float(raw.get("page_delay_max", 2.0)))), 2
     )
+    raw["use_own_session"] = bool(raw.get("use_own_session", False))
+    raw["session_headful"] = bool(raw.get("session_headful", False))
+    raw["session_cookies_file"] = str(raw.get("session_cookies_file") or "")[:2048]
     return raw
 
 
@@ -345,11 +379,12 @@ def get_watchlist_entry(entry_id: int) -> dict[str, Any] | None:
         )
 
 
-def add_watchlist_entry(label: str, url: str) -> dict[str, Any]:
+def add_watchlist_entry(label: str, url: str, platform: str = "") -> dict[str, Any]:
     with connect() as conn:
         cur = conn.execute(
-            "INSERT INTO watchlist (label, url, active, created_at) VALUES (?, ?, 1, ?)",
-            (label, url, utcnow()),
+            "INSERT INTO watchlist (label, url, active, platform, created_at)"
+            " VALUES (?, ?, 1, ?, ?)",
+            (label, url, platform, utcnow()),
         )
         return _row(
             conn.execute(
@@ -366,6 +401,7 @@ def update_watchlist_entry(entry_id: int, **fields: Any) -> dict[str, Any] | Non
         "last_scanned_at",
         "last_scan_status",
         "last_scan_message",
+        "platform",
     }
     updates = {k: v for k, v in fields.items() if k in allowed and v is not None}
     if updates:
@@ -481,9 +517,21 @@ def add_match(**fields: Any) -> dict[str, Any]:
         "image_rel",
         "status",
         "discovered_at",
+        "platform",
+        "scan_url",
+        "capture_tier",
     }
     payload = {key: fields.get(key) for key in columns}
-    for key in ("watchlist_label", "account_name", "page_title", "domain", "reason"):
+    for key in (
+        "watchlist_label",
+        "account_name",
+        "page_title",
+        "domain",
+        "reason",
+        "platform",
+        "scan_url",
+        "capture_tier",
+    ):
         payload[key] = payload[key] or ""
     payload["match_type"] = payload["match_type"] or "unknown"
     payload["confidence"] = float(payload["confidence"] or 0.0)
@@ -521,17 +569,33 @@ def list_matches(
     return [dict(row) for row in rows]
 
 
+def normalize_media_url(url: str) -> str:
+    """CDN links (TikTok/Instagram/Facebook) carry rotating signature params.
+
+    Comparing the path only keeps re-scans of the same post from creating
+    duplicate findings every time the CDN hands out a fresh token.
+    """
+    parsed = urlparse(url or "")
+    if not parsed.scheme:
+        return (url or "").split("?")[0].split("#")[0]
+    return f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+
+
 def find_match_by_image(
     vault_photo_id: int, image_url: str, page_url: str
 ) -> dict[str, Any] | None:
     """Used to avoid stacking duplicate rows every time a page is re-scanned."""
+    target = normalize_media_url(image_url)
     with connect() as conn:
-        row = conn.execute(
-            "SELECT * FROM matches WHERE vault_photo_id = ? AND image_url = ? AND page_url = ?"
-            " ORDER BY id LIMIT 1",
-            (vault_photo_id, image_url, page_url),
-        ).fetchone()
-    return _row(row)
+        rows = conn.execute(
+            "SELECT * FROM matches WHERE vault_photo_id = ? AND page_url = ?"
+            " ORDER BY id",
+            (vault_photo_id, page_url),
+        ).fetchall()
+    for row in rows:
+        if normalize_media_url(row["image_url"]) == target:
+            return _row(row)
+    return None
 
 
 def get_match(match_id: int) -> dict[str, Any] | None:
@@ -594,13 +658,14 @@ def add_dismissal(
 def is_dismissed(
     *, vault_photo_id: int, found_phash: str, image_url: str, page_url: str
 ) -> bool:
+    target = normalize_media_url(image_url)
     with connect() as conn:
-        exact = conn.execute(
-            "SELECT 1 FROM dismissed WHERE vault_photo_id = ? AND image_url = ? AND page_url = ? LIMIT 1",
-            (vault_photo_id, image_url, page_url),
-        ).fetchone()
-        if exact:
-            return True
+        for row in conn.execute(
+            "SELECT image_url FROM dismissed WHERE vault_photo_id = ? AND page_url = ?",
+            (vault_photo_id, page_url),
+        ).fetchall():
+            if normalize_media_url(row["image_url"]) == target:
+                return True
         rows = conn.execute(
             "SELECT found_phash FROM dismissed WHERE vault_photo_id = ?",
             (vault_photo_id,),

@@ -210,6 +210,7 @@ function Dashboard() {
               health={health}
               onScanQueued={() => navigate("scan")}
               onScanFinished={handleScanFinished}
+              onMatchFound={() => navigate("matches")}
             />
           ) : (
             <MatchReviewTable onChanged={refreshStats} />

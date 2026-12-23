@@ -20,18 +20,17 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+import browser as browser_module
 import database
 import paths
+import platforms
 import vision_engine
 from PIL import Image
 
 logger = logging.getLogger("kidguard.scanner")
 
-USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-)
-VIEWPORT = {"width": 1440, "height": 900}
+USER_AGENT = browser_module.USER_AGENT
+VIEWPORT = browser_module.VIEWPORT
 MAX_IMAGE_BYTES = 15 * 1024 * 1024
 NAV_TIMEOUT_MS = 45_000
 POPUP_CLOSE_SELECTORS = (
@@ -162,6 +161,9 @@ _IMAGE_SCRIPT = r"""
 """
 
 
+IMAGE_HARVEST_JS = _IMAGE_SCRIPT
+
+
 class ScanStopped(Exception):
     """Raised internally when the parent presses Stop."""
 
@@ -180,13 +182,14 @@ class ScanOutcome:
 class Scanner:
     settings: dict[str, Any]
     vault_index: list[dict[str, Any]]
-    scan_id: int
+    scan_id: int | None = None
     log: Callable[[str, str], None] = lambda level, message: None
     stop_event: Any = None
     max_pages: int | None = None
     outcome: ScanOutcome = field(default_factory=ScanOutcome)
     current_url: str = ""
     current_label: str = ""
+    last_match: dict[str, Any] | None = None
 
     # ------------------------------------------------------------------ #
     # Public entry point
@@ -210,18 +213,29 @@ class Scanner:
             return self.outcome
 
         with sync_playwright() as playwright:
-            browser = self._launch(playwright)
-            if browser is None:
+            try:
+                browser, context, session = browser_module.build_context(
+                    playwright, self.settings
+                )
+            except Exception as exc:  # pragma: no cover - host specific
+                self.outcome.status = "error"
+                self.outcome.message = str(exc)
+                self.log("error", self.outcome.message)
                 return self.outcome
-            context = browser.new_context(
-                user_agent=USER_AGENT,
-                viewport=VIEWPORT,
-                locale="en-US",
-                timezone_id="UTC",
-                ignore_https_errors=True,
-                java_script_enabled=True,
-                extra_http_headers={"Accept-Language": "en-US,en;q=0.9"},
-            )
+            if session["mode"] == "own-session":
+                self.log(
+                    "info",
+                    "Using your own local browser session (cookies stay in "
+                    f"{browser_module.profile_dir()}).",
+                )
+            elif session["mode"] == "cookies-file":
+                self.log(
+                    "info",
+                    f"Imported {session['cookies_imported']} cookie(s) from your local "
+                    "cookies file — scans run with your own session.",
+                )
+            else:
+                self.log("info", "Scanning anonymously (no saved session or cookies).")
             context.route("**/*", self._route_filter)
             try:
                 for index, entry in enumerate(entries):
@@ -240,31 +254,13 @@ class Scanner:
                         time.sleep(delay)
             finally:
                 context.close()
-                browser.close()
+                if browser is not None:
+                    browser.close()
         return self.outcome
 
     # ------------------------------------------------------------------ #
     # Browser plumbing
     # ------------------------------------------------------------------ #
-    def _launch(self, playwright: Any) -> Any:
-        launch_args = [
-            "--disable-blink-features=AutomationControlled",
-            "--disable-dev-shm-usage",
-        ]
-        for args in (launch_args, [*launch_args, "--no-sandbox"]):
-            try:
-                return playwright.chromium.launch(headless=True, args=args)
-            except Exception as exc:  # pragma: no cover - host specific
-                last_error = exc
-                continue
-        self.outcome.status = "error"
-        self.outcome.message = (
-            "Could not start the local Chromium browser. Run: playwright install chromium "
-            f"({last_error})"
-        )
-        self.log("error", self.outcome.message)
-        return None
-
     @staticmethod
     def _route_filter(route: Any) -> None:
         if route.request.resource_type in {"media", "font"}:
@@ -280,23 +276,152 @@ class Scanner:
     # ------------------------------------------------------------------ #
     def _scan_entry(self, context: Any, entry: dict[str, Any]) -> None:
         label = entry.get("label") or entry.get("url", "")
-        url = entry.get("url", "")
+        entry_url = entry.get("url", "")
+        platform = platforms.PLATFORMS.get(
+            entry.get("platform") or ""
+        ) or platforms.detect(entry_url)
+        attempts = platforms.plan(entry_url)
         self.current_label = label
-        self.current_url = url
-        self.log("info", f"Opening “{label}” → {url}")
+        self.current_url = entry_url
+        self.log(
+            "info",
+            f"Opening “{label}” → {entry_url} [{platform.name}]",
+        )
 
-        page = context.new_page()
-        page.set_default_timeout(30_000)
         status = "ok"
         messages: list[str] = []
+        checked = 0
+        blocked_by_wall = False
+        wall_banner = False
+        success_wall = False
+        opened = 0
+        failures = 0
+        try:
+            for index, attempt in enumerate(attempts):
+                if self._stopped():
+                    raise ScanStopped
+                if index:
+                    self.log(
+                        "info",
+                        f"{label}: trying the {attempt.tier} view — {attempt.note}",
+                    )
+                wall_limits_scan = False
+                found, checked_now, message, login_wall, failed = self._scan_attempt(
+                    context, entry, platform, attempt, label
+                )
+                opened += 1
+                failures += int(failed)
+                checked += checked_now
+                if login_wall:
+                    # A wall only matters when it also hid the content.
+                    blocked_by_wall = blocked_by_wall or checked_now == 0
+                    wall_banner = True
+                    # Plugin/embed/JSON views always carry a login prompt in their
+                    # chrome; only the site's own page makes a scan "partial".
+                    wall_limits_scan = attempt.tier in {"public", "mobile"}
+                if message:
+                    messages.append(message)
+                if found:
+                    success_wall = wall_limits_scan
+                    break
+                if checked_now:
+                    success_wall = wall_limits_scan
+                    break
+                if index < len(attempts) - 1 and not self._stopped():
+                    time.sleep(0.6)
+            else:
+                if blocked_by_wall:
+                    status = "login_wall"
+                elif failures and failures >= len(attempts):
+                    status = "error"
+                    messages.append("Could not open the page.")
+                    self.log("error", f"{label}: could not open the page")
+                elif opened:
+                    status = "empty"
+        except ScanStopped:
+            raise
+        except Exception as exc:  # pragma: no cover - defensive
+            status = "error"
+            messages.append(f"Scan error: {type(exc).__name__}: {exc}")
+            self.log("error", f"{label}: {exc}")
+        finally:
+            if checked and not blocked_by_wall:
+                status = "partial" if success_wall else "ok"
+            if blocked_by_wall:
+                status = "login_wall" if status in {"ok", "empty"} else status
+                self.outcome.login_walls += 1
+                messages.append("Login wall encountered - partial scan")
+                self.log("warn", f"{label}: Login wall encountered - partial scan")
+                if not self.settings.get("use_own_session"):
+                    messages.append(
+                        f"{platform.name} blocked the public view. Enable “Use my own "
+                        "browser session” in the Scan tab to scan with your own login."
+                    )
+                    self.log(
+                        "warn",
+                        f"{label}: {platform.name} blocked the public view — "
+                        "own-session mode can read more.",
+                    )
+            elif success_wall:
+                messages.append("Login wall encountered - partial scan")
+                self.log("warn", f"{label}: Login wall encountered - partial scan")
+            elif wall_banner and checked:
+                self.log(
+                    "info",
+                    f"{label}: a login banner was visible, but {checked} public image(s) "
+                    "were still checked.",
+                )
+            if entry.get("id") is not None:
+                database.update_watchlist_entry(
+                    int(entry["id"]),
+                    last_scanned_at=database.utcnow(),
+                    last_scan_status=status,
+                    last_scan_message=" ".join(messages)
+                    if messages
+                    else "Scan finished",
+                )
+
+    def _scan_attempt(
+        self,
+        context: Any,
+        entry: dict[str, Any],
+        platform: platforms.Platform,
+        attempt: platforms.Attempt,
+        label: str,
+    ) -> tuple[int, int, str, bool, bool]:
+        """Try one entry point: (matches, images_checked, message, login_wall, failed)."""
+        page = context.new_page()
+        page.set_default_timeout(30_000)
+        capture: dict[str, Any] = {
+            "platform": platform.key,
+            "tier": attempt.tier,
+            "scan_url": attempt.url,
+        }
+        sink: dict[str, list[str]] = {"images": []}
+        handler = self._response_handler(platform, sink)
+        page.on("response", handler)
         try:
             try:
-                page.goto(url, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
+                response = page.goto(
+                    attempt.url, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS
+                )
             except Exception as exc:
-                status = "error"
-                messages.append(f"Could not open the page ({type(exc).__name__}).")
-                self.log("error", f"{label}: could not open page — {exc}")
-                return
+                self.log(
+                    "warn",
+                    f"{label}: {attempt.tier} view did not load ({type(exc).__name__})",
+                )
+                return 0, 0, f"{attempt.tier} view did not load", False, True
+            http_status = response.status if response is not None else None
+            if http_status and http_status >= 400:
+                self.log(
+                    "warn", f"{label}: {attempt.tier} view answered HTTP {http_status}"
+                )
+                return (
+                    0,
+                    f"{attempt.tier} view answered HTTP {http_status}",
+                    False,
+                    True,
+                )
             for state, timeout in (("load", 15_000), ("networkidle", 8_000)):
                 try:
                     page.wait_for_load_state(state, timeout=timeout)
@@ -306,26 +431,52 @@ class Scanner:
             time.sleep(0.4)
             self._dismiss_popups(page, label)
 
-            login_wall = self._login_wall(page)
+            login_wall = self._login_wall(page, platform.key)
             if login_wall:
-                status = "login_wall"
-                self.outcome.login_walls += 1
-                message = "Login wall encountered - partial scan"
-                messages.append(message)
-                self.log("warn", f"{label}: {message}")
+                self.log(
+                    "warn",
+                    f"{label}: login wall on the {attempt.tier} view — {attempt.note}",
+                )
 
             self._auto_scroll(page)
             self._dismiss_popups(page, label, quiet=True)
 
             snapshot = page.evaluate(_IMAGE_SCRIPT)
-            images = snapshot.get("images", [])
-            self.log("info", f"{label}: {len(images)} candidate images found")
+            page_url = snapshot.get("pageUrl") or attempt.url
+            snapshot["pageUrl"] = page_url
 
-            account = self._account_name(snapshot)
+            try:
+                html = page.content()
+            except Exception:
+                html = ""
+            embedded = platforms.extract_html(platform.key, html)
+            candidates = self._merge_candidates(
+                snapshot.get("images", []),
+                [*embedded, *sink["images"]],
+                page_url,
+            )
+            self.log(
+                "info",
+                f"{label}: {attempt.tier} view → {len(candidates)} candidate image(s) "
+                f"({len(embedded)} from page data, {len(sink['images'])} from the network)",
+            )
+            if not candidates:
+                return 0, 0, "", login_wall, False
+
+            account = self._account_name(snapshot) or platforms.account_hint(
+                platform.key, html
+            )
+            if not account or platforms.generic_account_name(account):
+                account = (
+                    platforms.account_from_url(platform.key, page_url)
+                    or platforms.account_from_url(platform.key, entry.get("url") or "")
+                    or account
+                )
             screenshot_rel = None
             processed = 0
+            found = 0
             face_budget = int(self.settings.get("max_faces_per_page", 60))
-            for candidate in images:
+            for candidate in candidates:
                 if self._stopped():
                     raise ScanStopped
                 if processed >= int(self.settings.get("max_images_per_page", 120)):
@@ -345,31 +496,72 @@ class Scanner:
                     page,
                     label,
                     face_budget,
+                    capture,
                 )
                 if result is None:
                     continue
                 screenshot_rel, face_budget = result
+                found += 1
             self.outcome.pages_scanned += 1
-        except ScanStopped:
-            raise
-        except Exception as exc:  # pragma: no cover - defensive
-            status = "error"
-            messages.append(f"Scan error: {type(exc).__name__}: {exc}")
-            self.log("error", f"{label}: {exc}")
+            return found, processed, "", login_wall, False
         finally:
+            try:
+                page.remove_listener("response", handler)
+            except Exception:
+                pass
             try:
                 page.close()
             except Exception:
                 pass
-            if entry.get("id") is not None:
-                database.update_watchlist_entry(
-                    int(entry["id"]),
-                    last_scanned_at=database.utcnow(),
-                    last_scan_status=status,
-                    last_scan_message=" ".join(messages)
-                    if messages
-                    else "Scan finished",
-                )
+
+    @staticmethod
+    def _merge_candidates(
+        dom_images: list[dict[str, Any]],
+        extra_urls: list[str],
+        page_url: str,
+    ) -> list[dict[str, Any]]:
+        merged: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for image in dom_images:
+            url = (image.get("url") or "").strip()
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            merged.append(image)
+        for url in extra_urls:
+            absolute = Scanner._absolute_url(url, page_url) or url
+            if not absolute or absolute in seen:
+                continue
+            if absolute.startswith("data:"):
+                continue
+            seen.add(absolute)
+            merged.append({"url": absolute, "w": 0, "h": 0})
+        return merged
+
+    def _response_handler(
+        self, platform: platforms.Platform, sink: dict[str, list[str]]
+    ):
+        """Collect image responses and images hidden in public JSON responses."""
+        patterns = tuple(platform.api_patterns)
+
+        def handler(response: Any) -> None:
+            try:
+                request = response.request
+                url = response.url
+                if request.resource_type == "image" and response.status == 200:
+                    sink["images"].append(url)
+                elif patterns and any(pattern in url for pattern in patterns):
+                    try:
+                        payload = response.json()
+                    except Exception:
+                        return
+                    sink["images"].extend(platforms.extract_json(platform.key, payload))
+            except Exception:
+                return
+            if len(sink["images"]) > 800:
+                del sink["images"][:-500]
+
+        return handler
 
     def _dismiss_popups(self, page: Any, label: str, *, quiet: bool = False) -> None:
         try:
@@ -398,12 +590,15 @@ class Scanner:
                 continue
 
     @staticmethod
-    def _login_wall(page: Any) -> bool:
+    def _login_wall(page: Any, platform_key: str = "") -> bool:
         try:
             body = (page.inner_text("body", timeout=5_000) or "").lower()
         except Exception:
             body = ""
-        if any(marker in body for marker in LOGIN_WALL_MARKERS):
+        markers = LOGIN_WALL_MARKERS + (
+            platforms.login_wall_signals(platform_key) if platform_key else ()
+        )
+        if any(marker in body for marker in markers):
             return True
         try:
             has_password = page.locator('input[type="password"]').count() > 0
@@ -465,6 +660,7 @@ class Scanner:
         page: Any,
         label: str,
         face_budget: int,
+        capture: dict[str, Any] | None = None,
     ) -> tuple[str | None, int] | None:
         url = self._absolute_url(
             candidate.get("url", ""), snapshot.get("pageUrl") or entry["url"]
@@ -573,7 +769,7 @@ class Scanner:
                 screenshot_rel = self._capture_screenshot(page, label)
             image_rel = self._save_matched_image(image)
 
-            database.add_match(
+            record = database.add_match(
                 scan_id=self.scan_id,
                 vault_photo_id=int(match["vault_photo_id"]),
                 watchlist_id=int(entry["id"]) if entry.get("id") is not None else None,
@@ -590,8 +786,12 @@ class Scanner:
                 reason=match["reason"],
                 screenshot_rel=screenshot_rel,
                 image_rel=image_rel,
+                platform=(capture or {}).get("platform", ""),
+                scan_url=(capture or {}).get("scan_url", ""),
+                capture_tier=(capture or {}).get("tier", ""),
             )
             self.outcome.matches_found += 1
+            self.last_match = record
             self.log(
                 "match",
                 f"{label}: MATCH — {match['match_type']} ({match['confidence']:.1f}%) "
@@ -696,3 +896,74 @@ def parse_scan_log(log: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
 
 def scan_summary_json(outcome: ScanOutcome) -> str:
     return json.dumps(outcome.__dict__)
+
+
+def manual_scan_image(
+    image_url: str,
+    page_url: str,
+    *,
+    label: str = "Manual image",
+    settings: dict[str, Any] | None = None,
+    vault_index: list[dict[str, Any]] | None = None,
+    log: Callable[[str, str], None] | None = None,
+) -> dict[str, Any]:
+    """Check one image URL the parent found in their own browser.
+
+    This is the fallback for platforms that refuse anonymous scanning: the parent
+    opens the post, copies the image address, and KidGuard compares it locally
+    while still recording the page URL as the place it was published.
+    """
+    from playwright.sync_api import sync_playwright
+
+    settings = settings or database.get_settings()
+    vault_index = vault_index if vault_index is not None else database.vault_index()
+    emit = log or (lambda level, message: None)
+    entry = {"id": None, "label": label, "url": page_url or image_url}
+    worker = Scanner(settings=settings, vault_index=vault_index, log=emit)
+
+    with sync_playwright() as playwright:
+        browser, context, session = browser_module.build_context(playwright, settings)
+        try:
+            page = context.new_page()
+            page.set_default_timeout(30_000)
+            try:
+                page.goto(
+                    page_url or image_url,
+                    wait_until="domcontentloaded",
+                    timeout=NAV_TIMEOUT_MS,
+                )
+            except Exception:
+                pass
+            try:
+                snapshot = page.evaluate(IMAGE_HARVEST_JS)
+            except Exception:
+                snapshot = {"images": [], "title": "", "pageUrl": page_url or image_url}
+            snapshot.setdefault("pageUrl", page_url or image_url)
+            capture = {
+                "platform": platforms.detect(page_url or image_url).key,
+                "tier": "manual",
+                "scan_url": page_url or image_url,
+            }
+            worker.outcome.pages_scanned = 1
+            worker._process_image(
+                context,
+                {"url": image_url, "w": 0, "h": 0},
+                snapshot,
+                entry,
+                worker._account_name(snapshot),
+                None,
+                page,
+                label,
+                int(settings.get("max_faces_per_page", 60)),
+                capture,
+            )
+            return {
+                "matched": worker.last_match is not None,
+                "match": worker.last_match,
+                "images_checked": worker.outcome.images_scanned,
+                "session": session["mode"],
+            }
+        finally:
+            context.close()
+            if browser is not None:
+                browser.close()

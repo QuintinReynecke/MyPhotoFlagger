@@ -236,3 +236,39 @@ def test_evidence_paths_helpers():
     # Vision helpers shared with the dismissal logic
     assert vision_engine.phash_from_hex("00000000000000ff") == 255
     assert vision_engine.hamming_distance(0b101, 0b001) == 1
+
+
+def test_find_match_by_image_ignores_rotating_cdn_tokens():
+    import database
+
+    photo = database.add_vault_photo(
+        filename="ref.jpg",
+        rel_path="vault/ref.jpg",
+        phash="0f0f0f0f0f0f0f0f",
+        width=100,
+        height=100,
+        byte_size=10,
+        faces=[],
+    )
+    first = database.add_match(
+        vault_photo_id=photo["id"],
+        page_url="https://www.tiktok.com/@kid",
+        image_url="https://cdn.example.com/a/post.jpg?token=aaa",
+        match_type="exact",
+        confidence=99.0,
+    )
+    again = database.find_match_by_image(
+        photo["id"],
+        "https://cdn.example.com/a/post.jpg?token=bbb",
+        "https://www.tiktok.com/@kid",
+    )
+    assert again is not None
+    assert again["id"] == first["id"]
+    assert (
+        database.find_match_by_image(
+            photo["id"],
+            "https://cdn.example.com/a/other.jpg",
+            "https://www.tiktok.com/@kid",
+        )
+        is None
+    )

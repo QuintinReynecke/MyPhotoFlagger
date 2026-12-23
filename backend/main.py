@@ -12,9 +12,13 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
 
+import browser as browser_module
 import database
 import evidence
 import paths
+import platforms
+import probe as probe_module
+import scanner as scanner_module
 import self_test
 import vision_engine
 from fastapi import Body, FastAPI, File, HTTPException, Query, UploadFile
@@ -285,6 +289,23 @@ class SettingsPatch(BaseModel):
     scroll_steps: int | None = None
     page_delay_min: float | None = None
     page_delay_max: float | None = None
+    use_own_session: bool | None = None
+    session_headful: bool | None = None
+    session_cookies_file: str | None = None
+
+
+class UrlPayload(BaseModel):
+    url: str = Field(min_length=4, max_length=2048)
+
+
+class ImageScanRequest(BaseModel):
+    url: str = Field(min_length=4, max_length=2048)
+    page_url: str | None = Field(default=None, max_length=2048)
+    label: str | None = Field(default=None, max_length=120)
+
+
+class CookieFilePayload(BaseModel):
+    path: str = Field(default="", max_length=2048)
 
 
 class MatchReview(BaseModel):
@@ -380,6 +401,8 @@ def health() -> dict[str, Any]:
         "data_dir": str(paths.data_dir()),
         "engine": vision_engine.engine_status(),
         "scan": {"running": scan_manager.is_running()},
+        "platforms": len(platforms.PLATFORMS),
+        "session": browser_module.session_status(database.get_settings()),
     }
 
 
@@ -612,7 +635,9 @@ def get_watchlist() -> dict[str, Any]:
 def create_watchlist(payload: WatchlistIn) -> dict[str, Any]:
     url = _normalize_url(payload.url)
     try:
-        entry = database.add_watchlist_entry(payload.label.strip(), url)
+        entry = database.add_watchlist_entry(
+            payload.label.strip(), url, platform=platforms.detect(url).key
+        )
     except Exception as exc:
         if "UNIQUE" in str(exc):
             raise HTTPException(
@@ -631,6 +656,7 @@ def patch_watchlist(entry_id: int, payload: WatchlistPatch) -> dict[str, Any]:
         fields["label"] = payload.label.strip()
     if payload.url is not None:
         fields["url"] = _normalize_url(payload.url)
+        fields["platform"] = platforms.detect(fields["url"]).key
     if payload.active is not None:
         fields["active"] = 1 if payload.active else 0
     try:
@@ -860,6 +886,134 @@ async def test_pipeline() -> dict[str, Any]:
     if not database.list_vault_photos():
         logger.info("Self-test running with bundled sample portraits (vault is empty)")
     return await run_in_threadpool(self_test.run_self_test)
+
+
+# --------------------------------------------------------------------------- #
+# Platforms, access probe and manual captures
+# --------------------------------------------------------------------------- #
+@app.get("/api/platforms")
+def list_platforms() -> dict[str, Any]:
+    return {
+        "platforms": platforms.catalogue(),
+        "session": browser_module.session_status(database.get_settings()),
+    }
+
+
+@app.post("/api/platforms/probe")
+async def probe_platform(payload: UrlPayload) -> dict[str, Any]:
+    url = _normalize_url(payload.url)
+    if scan_manager.is_running():
+        raise HTTPException(
+            status_code=409,
+            detail="A scan is running — check access after it finishes.",
+        )
+    return await run_in_threadpool(probe_module.probe, url, database.get_settings())
+
+
+@app.post("/api/scans/image")
+async def scan_image(payload: ImageScanRequest) -> dict[str, Any]:
+    """Compare one image URL the parent copied from their own browser."""
+    if scan_manager.is_running():
+        raise HTTPException(
+            status_code=409, detail="A scan is running — try again when it finishes."
+        )
+    if not database.list_vault_photos():
+        raise HTTPException(
+            status_code=400,
+            detail="Add at least one reference photo to the vault first.",
+        )
+    image_url = _normalize_url(payload.url)
+    page_url = _normalize_url(payload.page_url) if payload.page_url else image_url
+    label = (payload.label or "").strip() or platforms.detect(page_url).name
+    try:
+        result = await run_in_threadpool(
+            scanner_module.manual_scan_image,
+            image_url,
+            page_url,
+            label=label,
+            settings=database.get_settings(),
+            vault_index=database.vault_index(),
+            log=scan_manager.add_log,
+        )
+    except Exception as exc:  # pragma: no cover - browser/network specific
+        raise HTTPException(
+            status_code=502,
+            detail=f"Could not analyse that image: {type(exc).__name__}: {exc}",
+        ) from exc
+    return {
+        "image_url": image_url,
+        "page_url": page_url,
+        "label": label,
+        "platform": platforms.detect(page_url).key,
+        **result,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Optional local session (the parent's own login, kept on this machine)
+# --------------------------------------------------------------------------- #
+@app.get("/api/session")
+def get_session() -> dict[str, Any]:
+    return browser_module.session_status(database.get_settings())
+
+
+@app.post("/api/session/login")
+async def open_session_login(
+    payload: UrlPayload | None = Body(default=None),
+) -> dict[str, Any]:
+    if scan_manager.is_running():
+        raise HTTPException(
+            status_code=409, detail="Wait for the running scan to finish first."
+        )
+    url = (
+        _normalize_url(payload.url)
+        if payload and payload.url
+        else "https://www.instagram.com/accounts/login/"
+    )
+    try:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as playwright:
+            result = await run_in_threadpool(
+                browser_module.open_login_window, playwright, url
+            )
+    except Exception as exc:  # pragma: no cover - needs a desktop session
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "Could not open a visible browser window "
+                f"({type(exc).__name__}: {exc}). Run KidGuard on your own desktop, "
+                "or point KidGuard at a cookies.txt export instead."
+            ),
+        ) from exc
+    database.update_settings({"use_own_session": True})
+    return {
+        "login": result,
+        "session": browser_module.session_status(database.get_settings()),
+    }
+
+
+@app.put("/api/session/cookies")
+def set_cookie_file(payload: CookieFilePayload) -> dict[str, Any]:
+    path = (payload.path or "").strip()
+    if path:
+        candidate = Path(path).expanduser()
+        if not candidate.exists():
+            raise HTTPException(
+                status_code=400,
+                detail="That cookies file does not exist on this computer.",
+            )
+        if not candidate.is_file():
+            raise HTTPException(status_code=400, detail="That path is not a file.")
+    settings = database.update_settings({"session_cookies_file": path})
+    return {"settings": settings, "session": browser_module.session_status(settings)}
+
+
+@app.delete("/api/session")
+def clear_session() -> dict[str, Any]:
+    cleared = browser_module.clear_session()
+    settings = database.update_settings({"use_own_session": False})
+    return {"cleared": cleared, "session": browser_module.session_status(settings)}
 
 
 # --------------------------------------------------------------------------- #

@@ -1,0 +1,712 @@
+"""Platform adapters: how to reach publicly visible media on social sites.
+
+Big platforms do not serve a plain HTML gallery to an anonymous visitor. Each
+adapter therefore declares, in order of reliability, the public entry points
+that still return content without an account (page/post plugin embeds, embed
+views, mobile views, public JSON listings) plus the extra extraction rules for
+images hidden inside JSON payloads or loaded over XHR.
+
+Everything here is pure parsing: no network access, no login, no API keys.
+`plan()` only builds candidate URLs, `extract_html()` / `extract_json()` turn a
+fetched document into image URLs, and `detect()` labels a URL for the UI.
+"""
+
+from __future__ import annotations
+
+import html as html_lib
+import json
+import re
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlunparse
+
+
+# --------------------------------------------------------------------------- #
+# Data model
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class Attempt:
+    """One URL to try for a watchlist entry."""
+
+    url: str
+    tier: str  # public | plugin | embed | mobile | json
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class Platform:
+    key: str
+    name: str
+    hosts: tuple[str, ...]
+    coverage: str
+    login_hint: str
+    plan: Callable[[str], list[Attempt]]
+    api_patterns: tuple[str, ...] = ()
+    html_extractor: str = "generic"
+    labels: dict[str, str] = field(default_factory=dict)
+
+
+# --------------------------------------------------------------------------- #
+# Small helpers
+# --------------------------------------------------------------------------- #
+_ASSET_NOISE = (
+    "/rsrc.php/",
+    "/emoji.php/",
+    "/images/emoji/",
+    "static.xx.fbcdn.net/rsrc",
+    "/static/",
+    "data:image",
+)
+
+
+def _unescape(value: str) -> str:
+    text = html_lib.unescape(value)
+    text = text.replace("\\/", "/").replace("\\u0026", "&").replace("\\u003d", "=")
+    text = text.replace("\\u002F", "/").replace("\\u003D", "=")
+    return text.strip().strip("\"'")
+
+
+def _dedupe(urls: list[str]) -> list[str]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for url in urls:
+        clean = _unescape(url)
+        if not clean.startswith("http"):
+            continue
+        if any(noise in clean for noise in _ASSET_NOISE):
+            continue
+        if clean in seen:
+            continue
+        seen.add(clean)
+        result.append(clean)
+    return result
+
+
+def _regex_urls(text: str, patterns: tuple[str, ...]) -> list[str]:
+    found: list[str] = []
+    for pattern in patterns:
+        for match in re.finditer(pattern, text, re.IGNORECASE):
+            found.append(match.group(1) if match.groups() else match.group(0))
+    return found
+
+
+def _json_blobs(html: str, script_ids: tuple[str, ...]) -> Iterator[object]:
+    """Yield parsed JSON from ``<script id="...">`` payloads and inline globals."""
+    for script_id in script_ids:
+        pattern = (
+            rf'<script[^>]+id=["\']{re.escape(script_id)}["\'][^>]*>(.*?)</script>'
+        )
+        for match in re.finditer(pattern, html, re.DOTALL):
+            try:
+                yield json.loads(match.group(1))
+            except (ValueError, TypeError):
+                continue
+        inline = re.search(
+            rf"(?:window\.)?{re.escape(script_id)}\s*=\s*(\{{.*?\}})\s*;?\s*</script>",
+            html,
+            re.DOTALL,
+        )
+        if inline:
+            try:
+                yield json.loads(inline.group(1))
+            except (ValueError, TypeError):
+                continue
+
+
+def _walk(node: object, depth: int = 0) -> Iterator[tuple[str, object]]:
+    if depth > 12:
+        return
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield str(key), value
+            yield from _walk(value, depth + 1)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _walk(item, depth + 1)
+
+
+_META_PATTERNS = (
+    r'<meta[^>]+property=["\']og:image(?::secure_url|:url)?["\'][^>]+content=["\']([^"\']+)',
+    r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image',
+    r'<meta[^>]+name=["\']twitter:image(?::src)?["\'][^>]+content=["\']([^"\']+)',
+    r'<link[^>]+rel=["\']image_src["\'][^>]+href=["\']([^"\']+)',
+)
+
+_IMAGE_EXT = re.compile(r"\.(?:jpe?g|png|webp|gif)(?:$|[?#])", re.IGNORECASE)
+_IMAGE_HOST_HINT = re.compile(
+    r"(?:cdninstagram|fbcdn|tiktokcdn|twimg|pinimg|redd\.it|ytimg|ggpht|googleusercontent"
+    r"|cloudfront|imgix|akamai|imgur|blogspot|wp\.com)",
+    re.IGNORECASE,
+)
+
+
+def _meta_images(html: str) -> list[str]:
+    return _regex_urls(html, _META_PATTERNS)
+
+
+_IMAGE_KEYS = {
+    "url",
+    "src",
+    "cover",
+    "origincover",
+    "image",
+    "imageurl",
+    "display_url",
+    "displayurl",
+    "thumbnail",
+    "picture",
+    "source",
+    "u",
+}
+
+
+def _looks_like_image_url(value: str) -> bool:
+    if not value.startswith("http"):
+        return False
+    if _IMAGE_EXT.search(value):
+        return True
+    return bool(_IMAGE_HOST_HINT.search(value))
+
+
+def _json_images(payload: object, keys: tuple[str, ...] | None = None) -> list[str]:
+    """Collect image-looking URLs from a decoded JSON document."""
+    wanted = {key.lower() for key in keys} if keys is not None else _IMAGE_KEYS
+    found: list[str] = []
+    for key, value in _walk(payload):
+        if not isinstance(value, str) or len(value) > 2000:
+            continue
+        if key.lower() not in wanted:
+            continue
+        candidate = _unescape(value)
+        if _looks_like_image_url(candidate):
+            found.append(candidate)
+    return found
+
+
+# --------------------------------------------------------------------------- #
+# Extractors
+# --------------------------------------------------------------------------- #
+def _tiktok_html(html: str) -> list[str]:
+    urls: list[str] = []
+    for blob in _json_blobs(html, ("__UNIVERSAL_DATA_FOR_REHYDRATION__", "SIGI_STATE")):
+        urls.extend(
+            _json_images(
+                blob, keys=("cover", "originCover", "dynamicCover", "coverUrl")
+            )
+        )
+    urls.extend(
+        _regex_urls(
+            html,
+            (
+                r'"(?:originCover|dynamicCover|cover)":"(https:[^"\\]+)"',
+                r"https://[a-z0-9.\-]*tiktokcdn[^\"'\\\s]+",
+            ),
+        )
+    )
+    urls.extend(_meta_images(html))
+    return _dedupe(urls)
+
+
+def _instagram_html(html: str) -> list[str]:
+    urls = _regex_urls(
+        html,
+        (
+            r'"display_url":"(https?:[^"]+)"',
+            r'"url":"(https?://[^"]*cdninstagram[^"]+)"',
+            r'https://[a-z0-9.\-]*cdninstagram\.com/v/[^"\\\s]+',
+        ),
+    )
+    urls.extend(_meta_images(html))
+    return _dedupe(urls)
+
+
+def _facebook_html(html: str) -> list[str]:
+    urls = _regex_urls(
+        html,
+        (
+            r'https://scontent[a-z0-9.\-]*\.fbcdn\.net/v/[^"\\\s]+',
+            r'"uri":"(https:\\/\\/scontent[^"]+)"',
+        ),
+    )
+    urls.extend(_meta_images(html))
+    return _dedupe(urls)
+
+
+def _pinterest_html(html: str) -> list[str]:
+    urls = _regex_urls(
+        html,
+        (
+            r'"orig":\{"url":"(https:[^"]+)"',
+            r'https://i\.pinimg\.com/[^"\\\s]+\.(?:jpe?g|png|webp)',
+        ),
+    )
+    urls.extend(_meta_images(html))
+    return _dedupe(urls)
+
+
+def _reddit_html(html: str) -> list[str]:
+    urls = _regex_urls(
+        html,
+        (
+            r'https://(?:preview|i)\.redd\.it/[^"\\\s]+\.(?:jpe?g|png|gif|webp)',
+            r'"url_overridden_by_dest":"(https:[^"]+)"',
+        ),
+    )
+    urls.extend(_meta_images(html))
+    return _dedupe(urls)
+
+
+def _youtube_html(html: str) -> list[str]:
+    urls = _regex_urls(html, (r'https://i\.ytimg\.com/vi/[^"\\\s]+',))
+    urls.extend(_meta_images(html))
+    return _dedupe(urls)
+
+
+def _twitter_html(html: str) -> list[str]:
+    urls = _regex_urls(html, (r'https://pbs\.twimg\.com/media/[^"\\\s]+',))
+    urls.extend(_meta_images(html))
+    return _dedupe(urls)
+
+
+def _generic_html(html: str) -> list[str]:
+    return _dedupe(_meta_images(html))
+
+
+_EXTRACTORS: dict[str, Callable[[str], list[str]]] = {
+    "tiktok": _tiktok_html,
+    "instagram": _instagram_html,
+    "facebook": _facebook_html,
+    "pinterest": _pinterest_html,
+    "reddit": _reddit_html,
+    "youtube": _youtube_html,
+    "twitter": _twitter_html,
+    "generic": _generic_html,
+}
+
+
+def extract_html(platform_key: str, html: str) -> list[str]:
+    """Image URLs embedded in a fetched page (JSON blobs, CDN links, meta tags)."""
+    extractor = _EXTRACTORS.get(platform_key, _generic_html)
+    return extractor(html)
+
+
+_NAME_PATTERNS = (
+    r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)',
+    r'<meta[^>]+property=["\']profile:username["\'][^>]+content=["\']([^"\']+)',
+)
+
+
+GENERIC_NAMES = {
+    "facebook",
+    "instagram",
+    "tiktok",
+    "x",
+    "twitter",
+    "reddit",
+    "pinterest",
+    "youtube",
+    "log into facebook",
+    "log in to instagram",
+    "watch",
+    "home",
+    "video",
+}
+
+_RESERVED_SEGMENTS = {
+    "p",
+    "reel",
+    "reels",
+    "explore",
+    "watch",
+    "photo",
+    "photos",
+    "video",
+    "videos",
+    "stories",
+    "groups",
+    "plugins",
+    "share",
+    "login",
+    "accounts",
+    "hashtag",
+    "discover",
+}
+
+
+def _handle_from(parsed_url: str) -> str:
+    parsed = urlparse(parsed_url)
+    segments = [segment for segment in parsed.path.split("/") if segment]
+    for segment in segments:
+        candidate = segment.lstrip("@")
+        if candidate.lower() in _RESERVED_SEGMENTS:
+            continue
+        if candidate.lower() in {"page.php", "post.php", "embed"}:
+            continue
+        if candidate and not candidate.lower().endswith((".php", ".html")):
+            return unquote(candidate)[:120]
+    return ""
+
+
+def generic_account_name(name: str) -> bool:
+    return (name or "").strip().lower() in GENERIC_NAMES
+
+
+def account_from_url(platform_key: str, page_url: str) -> str:
+    """Fallback name for pages whose title is just the platform's own name."""
+    inner = page_url
+    parsed = urlparse(page_url)
+    if "plugins/" in parsed.path or "/embed" in parsed.path:
+        for key, value in parse_qsl(parsed.query):
+            if key == "href" and value:
+                inner = unquote(value)
+                break
+    handle = _handle_from(inner)
+    return handle.replace("-", " ").replace(".", " ").strip() if handle else ""
+
+
+def account_hint(platform_key: str, html: str) -> str:
+    """Best-effort account/site name for a page that was fetched without JS."""
+    if platform_key == "tiktok":
+        for blob in _json_blobs(html, ("__UNIVERSAL_DATA_FOR_REHYDRATION__",)):
+            for key, value in _walk(blob):
+                if key == "uniqueId" and isinstance(value, str):
+                    return value
+    if platform_key == "instagram":
+        for blob in _json_blobs(html, ("__UNIVERSAL_DATA_FOR_REHYDRATION__",)):
+            for key, value in _walk(blob):
+                if key == "username" and isinstance(value, str):
+                    return value
+    for pattern in _NAME_PATTERNS:
+        match = re.search(pattern, html, re.IGNORECASE)
+        if match:
+            return html_lib.unescape(match.group(1)).strip()[:120]
+    return ""
+
+
+# --------------------------------------------------------------------------- #
+# Per-platform plans
+# --------------------------------------------------------------------------- #
+_FB_POST_MARKERS = ("/photo", "/posts/", "/permalink", "/videos/", "/reel/", "/watch")
+
+
+def _facebook_plan(url: str) -> list[Attempt]:
+    parsed = urlparse(url)
+    path = parsed.path
+    if "/plugins/" in path:
+        return [Attempt(url, "plugin", "Facebook plugin view")]
+
+    if any(marker in path for marker in _FB_POST_MARKERS):
+        plugin = "https://www.facebook.com/plugins/post.php?" + urlencode(
+            {"href": url, "width": 500, "show_text": "true"}
+        )
+        return [
+            Attempt(plugin, "plugin", "Public post plugin (no login needed)"),
+            Attempt(url, "public", "Original post page"),
+        ]
+
+    page_plugin = "https://www.facebook.com/plugins/page.php?" + urlencode(
+        {
+            "href": url,
+            "tabs": "timeline",
+            "width": 500,
+            "height": 900,
+            "small_header": "true",
+            "adapt_container_width": "true",
+            "hide_cover": "false",
+            "show_facepile": "false",
+        }
+    )
+    attempts = [
+        Attempt(page_plugin, "plugin", "Public page plugin (no login needed)"),
+        Attempt(url, "public", "Original page"),
+    ]
+    slug = path.strip("/")
+    if slug and "/" not in slug:
+        attempts.append(
+            Attempt(
+                f"https://mbasic.facebook.com/{slug}",
+                "mobile",
+                "Lightweight mbasic page",
+            )
+        )
+    return attempts
+
+
+def _instagram_plan(url: str) -> list[Attempt]:
+    parsed = urlparse(url)
+    path = parsed.path.rstrip("/")
+    attempts: list[Attempt] = []
+    if re.match(r"^/(?:p|reel|reels|tv)/[^/]+", path):
+        attempts.append(
+            Attempt(
+                f"https://www.instagram.com{path}/embed/captioned/",
+                "embed",
+                "Public post embed",
+            )
+        )
+    elif path.count("/") == 1 and path:
+        attempts.append(
+            Attempt(
+                f"https://www.instagram.com{path}/embed/",
+                "embed",
+                "Public profile embed",
+            )
+        )
+    attempts.append(Attempt(url, "public", "Original page (usually login-gated)"))
+    return attempts
+
+
+def _tiktok_plan(url: str) -> list[Attempt]:
+    attempts = [Attempt(url, "public", "Original page")]
+    parsed = urlparse(url)
+    if not parsed.query:
+        attempts.append(
+            Attempt(
+                urlunparse(parsed._replace(query="lang=en")),
+                "public",
+                "English variant",
+            )
+        )
+    return attempts
+
+
+def _reddit_plan(url: str) -> list[Attempt]:
+    base = url.split("?")[0].rstrip("/")
+    attempts = [Attempt(url, "public", "Original page")]
+    if not base.endswith(".json"):
+        attempts.append(
+            Attempt(base + "/.json", "json", "Public JSON listing (no login)")
+        )
+    if "www.reddit.com" in base:
+        attempts.append(
+            Attempt(
+                base.replace("www.reddit.com", "old.reddit.com"),
+                "mobile",
+                "Old Reddit view",
+            )
+        )
+    return attempts
+
+
+def _youtube_plan(url: str) -> list[Attempt]:
+    parsed = urlparse(url)
+    attempts = [Attempt(url, "public", "Original page")]
+    if parsed.path.startswith("/@") or "/channel/" in parsed.path:
+        attempts.append(
+            Attempt(
+                urlunparse(parsed._replace(path=parsed.path.rstrip("/") + "/videos")),
+                "public",
+                "Videos tab",
+            )
+        )
+    return attempts
+
+
+def _generic_plan(url: str) -> list[Attempt]:
+    return [Attempt(url, "public", "Public page")]
+
+
+PLATFORMS: dict[str, Platform] = {
+    "facebook": Platform(
+        key="facebook",
+        name="Facebook",
+        hosts=("facebook.com", "fb.com", "fb.watch"),
+        coverage=(
+            "Public Pages and public posts are read through Facebook's own public "
+            "page/post plugin, which needs no login. Private groups and friends-only "
+            "timelines cannot be read — use your own browser session for those."
+        ),
+        login_hint="Facebook usually requires a login for full feeds.",
+        plan=_facebook_plan,
+        api_patterns=("graph.facebook.com",),
+        html_extractor="facebook",
+    ),
+    "instagram": Platform(
+        key="instagram",
+        name="Instagram",
+        hosts=("instagram.com", "instagr.am"),
+        coverage=(
+            "Instagram serves almost nothing to anonymous visitors. KidGuard tries the "
+            "public embed view, then your own logged-in session if you enabled it."
+        ),
+        login_hint="Instagram requires a logged-in session for profile grids.",
+        plan=_instagram_plan,
+        api_patterns=("i.instagram.com/api", "instagram.com/graphql"),
+        html_extractor="instagram",
+    ),
+    "tiktok": Platform(
+        key="tiktok",
+        name="TikTok",
+        hosts=("tiktok.com",),
+        coverage=(
+            "TikTok profile grids are public: KidGuard reads the video cover images that "
+            "the page itself loads, including covers of videos not yet scrolled into view."
+        ),
+        login_hint="",
+        plan=_tiktok_plan,
+        api_patterns=(
+            "tiktok.com/api/post/item_list",
+            "tiktok.com/api/story/item_list",
+        ),
+        html_extractor="tiktok",
+    ),
+    "twitter": Platform(
+        key="twitter",
+        name="X / Twitter",
+        hosts=("twitter.com", "x.com"),
+        coverage=(
+            "X shows only a login wall to anonymous visitors. Use your own browser "
+            "session, or paste the image URL you already see in your browser."
+        ),
+        login_hint="X requires a logged-in session.",
+        plan=_generic_plan,
+        html_extractor="twitter",
+    ),
+    "reddit": Platform(
+        key="reddit",
+        name="Reddit",
+        hosts=("reddit.com", "redd.it"),
+        coverage=(
+            "Public subreddit and user listings are readable through Reddit's public JSON "
+            "views; galleries and previews are matched from there."
+        ),
+        login_hint="",
+        plan=_reddit_plan,
+        html_extractor="reddit",
+    ),
+    "pinterest": Platform(
+        key="pinterest",
+        name="Pinterest",
+        hosts=("pinterest.com", "pin.it"),
+        coverage="Public boards and pins render without login; pin images are matched directly.",
+        login_hint="",
+        plan=_generic_plan,
+        html_extractor="pinterest",
+    ),
+    "youtube": Platform(
+        key="youtube",
+        name="YouTube",
+        hosts=("youtube.com", "youtu.be"),
+        coverage="Channel pages and video thumbnails are public and matched from the page itself.",
+        login_hint="",
+        plan=_youtube_plan,
+        html_extractor="youtube",
+    ),
+    "school": Platform(
+        key="school",
+        name="School / daycare / club site",
+        hosts=(
+            "school",
+            "daycare",
+            "preschool",
+            "kindergarten",
+            "academy",
+            "club",
+            "blog",
+            "wordpress",
+            "blogspot",
+            "wixsite",
+            "squarespace",
+            "myshopify",
+        ),
+        coverage=(
+            "Ordinary public websites are read directly: the page, its lazy-loaded images, "
+            "CSS backgrounds and social preview images are all scanned."
+        ),
+        login_hint="",
+        plan=_generic_plan,
+        html_extractor="generic",
+    ),
+    "web": Platform(
+        key="web",
+        name="Public website",
+        hosts=(),
+        coverage="Any public page is opened in the local browser and every visible image is compared.",
+        login_hint="",
+        plan=_generic_plan,
+        html_extractor="generic",
+    ),
+}
+
+
+def detect(url: str) -> Platform:
+    """Pick the adapter for a URL (falls back to the generic web adapter)."""
+    host = (urlparse(url).hostname or "").lower()
+    for platform in PLATFORMS.values():
+        if platform.key in {"school", "web"}:
+            continue
+        if any(host == h or host.endswith("." + h) for h in platform.hosts):
+            return platform
+    return PLATFORMS["web"]
+
+
+def plan(url: str) -> list[Attempt]:
+    """Ordered public entry points to try for ``url``."""
+    platform = detect(url)
+    attempts = platform.plan(url)
+    seen: set[str] = set()
+    unique: list[Attempt] = []
+    for attempt in attempts:
+        if attempt.url in seen:
+            continue
+        seen.add(attempt.url)
+        unique.append(attempt)
+    return unique
+
+
+def api_patterns(url: str) -> tuple[str, ...]:
+    return detect(url).api_patterns
+
+
+def extract_json(platform_key: str, payload: object) -> list[str]:
+    """Images inside a JSON response (public listing APIs, JSON documents)."""
+    if platform_key == "tiktok":
+        urls = _json_images(
+            payload, keys=("cover", "originCover", "dynamicCover", "coverUrl")
+        )
+    elif platform_key == "reddit":
+        urls = _json_images(
+            payload, keys=("url", "source", "u", "url_overridden_by_dest")
+        )
+    elif platform_key == "instagram":
+        urls = _json_images(payload, keys=("url", "display_url", "src"))
+    else:
+        urls = _json_images(payload)
+    return _dedupe(urls)
+
+
+def image_from_url(url: str) -> bool:
+    """True when a URL itself looks like a direct image file."""
+    return bool(_IMAGE_EXT.search((urlparse(url).path or "") + "?x"))
+
+
+def login_wall_signals(url_or_key: str) -> tuple[str, ...]:
+    """Extra login-wall text signals for a platform (key or URL)."""
+    key = url_or_key if url_or_key in PLATFORMS else detect(url_or_key).key
+    if key == "instagram":
+        return ("log in to instagram", "log in • instagram", "sign up for instagram")
+    if key == "facebook":
+        return (
+            "log into facebook",
+            "you must log in to continue",
+            "see more on facebook",
+        )
+    if key == "tiktok":
+        return ("log in to tiktok",)
+    if key == "twitter":
+        return ("sign in to x", "log in to x", "don't miss what's happening")
+    return ()
+
+
+def catalogue() -> list[dict[str, object]]:
+    """UI-facing description of every adapter."""
+    return [
+        {
+            "key": platform.key,
+            "name": platform.name,
+            "hosts": list(platform.hosts),
+            "coverage": platform.coverage,
+            "login_hint": platform.login_hint,
+        }
+        for platform in PLATFORMS.values()
+    ]

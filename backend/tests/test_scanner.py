@@ -209,7 +209,9 @@ def test_login_wall_is_reported_as_partial_scan(site, vaulted_child):
     _scan(entry)
 
     stored = database.get_watchlist_entry(entry["id"])
-    assert stored["last_scan_status"] == "login_wall"
+    # The fixture shows a login-ish notice *and* public images, so the scan is
+    # reported as partial: evidence was captured, but the page was limited.
+    assert stored["last_scan_status"] == "partial"
     assert "Login wall encountered - partial scan" in stored["last_scan_message"]
 
 

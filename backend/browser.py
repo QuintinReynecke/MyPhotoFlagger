@@ -1,0 +1,256 @@
+"""Local Chromium session handling for the scanner.
+
+Two ways to be "logged in" without any cloud service:
+
+* ``use_own_session`` keeps a persistent Chromium profile in ``data/browser_profile``.
+  The parent logs in once through the in-app login window; the cookies stay in that
+  folder on their own disk and later scans reuse them.
+* ``cookies_file`` imports a Netscape ``cookies.txt`` export from the parent's
+  everyday browser for scans that run headless.
+
+If neither is configured the scanner works anonymously, which is the default and
+the friendliest option for public pages.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from pathlib import Path
+from typing import Any
+
+import paths
+
+logger = logging.getLogger("kidguard.browser")
+
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+VIEWPORT = {"width": 1440, "height": 900}
+LAUNCH_ARGS = (
+    "--disable-blink-features=AutomationControlled",
+    "--disable-dev-shm-usage",
+    "--disable-notifications",
+)
+
+_STEALTH = """
+Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+Object.defineProperty(navigator, 'languages', {get: () => ['en-US', 'en']});
+Object.defineProperty(navigator, 'plugins', {get: () => [1, 2, 3, 4, 5]});
+window.chrome = window.chrome || {runtime: {}};
+"""
+
+CONTEXT_OPTIONS: dict[str, Any] = {
+    "user_agent": USER_AGENT,
+    "viewport": VIEWPORT,
+    "locale": "en-US",
+    "timezone_id": "UTC",
+    "ignore_https_errors": True,
+    "java_script_enabled": True,
+    "extra_http_headers": {"Accept-Language": "en-US,en;q=0.9"},
+}
+
+
+class SessionError(RuntimeError):
+    pass
+
+
+def profile_dir() -> Path:
+    return paths.data_dir() / "browser_profile"
+
+
+def cookies_file(settings: dict[str, Any]) -> Path | None:
+    raw = (settings.get("session_cookies_file") or "").strip()
+    if not raw:
+        return None
+    path = Path(raw).expanduser()
+    return path if path.exists() else None
+
+
+def parse_netscape_cookies(text: str) -> list[dict[str, Any]]:
+    """Parse a Netscape ``cookies.txt`` export into Playwright cookie dicts."""
+    cookies: list[dict[str, Any]] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or (line.startswith("#") and not line.startswith("#HttpOnly_")):
+            continue
+        if line.startswith("#HttpOnly_"):
+            line = line[len("#HttpOnly_") :]
+        parts = line.split("\t")
+        if len(parts) < 7:
+            continue
+        domain, _flag, path, secure, expiry, name, value = parts[:7]
+        try:
+            expires = int(float(expiry)) if expiry else -1
+        except ValueError:
+            expires = -1
+        cookie: dict[str, Any] = {
+            "name": name,
+            "value": value,
+            "domain": domain,
+            "path": path or "/",
+            "secure": secure.upper() == "TRUE",
+            "httpOnly": line.startswith("#HttpOnly_"),
+        }
+        if expires > 0:
+            cookie["expires"] = expires
+        cookies.append(cookie)
+    return cookies
+
+
+def _import_cookies(context: Any, settings: dict[str, Any]) -> int:
+    path = cookies_file(settings)
+    if path is None:
+        return 0
+    try:
+        cookies = parse_netscape_cookies(path.read_text(errors="ignore"))
+    except OSError as exc:
+        logger.warning("Could not read cookie file %s: %s", path, exc)
+        return 0
+    if not cookies:
+        return 0
+    try:
+        context.add_cookies(cookies)
+    except Exception as exc:  # pragma: no cover - malformed export
+        logger.warning("Cookie import failed: %s", exc)
+        return 0
+    return len(cookies)
+
+
+def build_context(
+    playwright: Any,
+    settings: dict[str, Any],
+    *,
+    headless: bool | None = None,
+) -> tuple[Any, Any, dict[str, Any]]:
+    """Return ``(browser, context, info)`` for a scan.
+
+    ``browser`` is ``None`` when a persistent profile is used, because Chromium
+    owns the context in that mode.
+    """
+    use_own_session = bool(settings.get("use_own_session"))
+    if headless is None:
+        headless = not bool(settings.get("session_headful"))
+    info: dict[str, Any] = {
+        "mode": "anonymous",
+        "own_session": use_own_session,
+        "cookies_imported": 0,
+        "headless": headless,
+    }
+
+    if use_own_session:
+        directory = profile_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        options = dict(CONTEXT_OPTIONS)
+        options.pop("user_agent", None)  # let the profile keep its own identity
+        context = playwright.chromium.launch_persistent_context(
+            str(directory),
+            headless=headless,
+            args=list(LAUNCH_ARGS),
+            **options,
+        )
+        context.add_init_script(_STEALTH)
+        info["mode"] = "own-session"
+        info["cookies_imported"] = _import_cookies(context, settings)
+        return None, context, info
+
+    browser = launch_browser(playwright)
+    context = browser.new_context(**CONTEXT_OPTIONS)
+    context.add_init_script(_STEALTH)
+    imported = _import_cookies(context, settings)
+    if imported:
+        info["mode"] = "cookies-file"
+        info["cookies_imported"] = imported
+    return browser, context, info
+
+
+def launch_browser(playwright: Any) -> Any:
+    last_error: Exception | None = None
+    for args in (list(LAUNCH_ARGS), [*LAUNCH_ARGS, "--no-sandbox"]):
+        try:
+            return playwright.chromium.launch(headless=True, args=args)
+        except Exception as exc:  # pragma: no cover - host specific
+            last_error = exc
+    raise SessionError(
+        "Could not start the local Chromium browser. Run: playwright install chromium "
+        f"({last_error})"
+    )
+
+
+def open_login_window(
+    playwright: Any,
+    url: str = "https://www.instagram.com/accounts/login/",
+    *,
+    timeout_seconds: int = 300,
+) -> dict[str, Any]:
+    """Open a visible Chromium window with the persistent profile for manual login.
+
+    The parent signs in themselves; cookies stay in ``data/browser_profile``.
+    """
+    directory = profile_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    options = dict(CONTEXT_OPTIONS)
+    options.pop("user_agent", None)
+    context = playwright.chromium.launch_persistent_context(
+        str(directory), headless=False, args=list(LAUNCH_ARGS), **options
+    )
+    page = context.pages[0] if context.pages else context.new_page()
+    started = time.time()
+    try:
+        page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+    except Exception as exc:  # pragma: no cover - network dependent
+        logger.info("Login window navigation problem: %s", exc)
+    try:
+        # Closed by the parent, or after the timeout, the session is kept.
+        while time.time() - started < timeout_seconds:
+            if not context.pages:
+                break
+            page.wait_for_timeout(1_000)
+    finally:
+        try:
+            context.close()
+        except Exception:
+            pass
+    return {
+        "closed": True,
+        "profile": str(directory),
+        "seconds": round(time.time() - started, 1),
+    }
+
+
+def clear_session() -> bool:
+    """Delete the stored profile so the next scan is anonymous again."""
+    directory = profile_dir()
+    if not directory.exists():
+        return False
+    for child in sorted(directory.rglob("*"), reverse=True):
+        try:
+            child.unlink() if child.is_file() else child.rmdir()
+        except OSError:  # pragma: no cover - locked files
+            continue
+    try:
+        directory.rmdir()
+    except OSError:  # pragma: no cover
+        return False
+    return True
+
+
+def session_status(settings: dict[str, Any]) -> dict[str, Any]:
+    directory = profile_dir()
+    cookie_file = cookies_file(settings)
+    return {
+        "profile_dir": str(directory),
+        "profile_exists": directory.exists(),
+        "profile_modified_at": (
+            time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(directory.stat().st_mtime))
+            if directory.exists()
+            else None
+        ),
+        "cookies_file": str(cookie_file) if cookie_file else None,
+        "cookies_file_configured": bool(
+            (settings.get("session_cookies_file") or "").strip()
+        ),
+        "use_own_session": bool(settings.get("use_own_session")),
+        "headful": bool(settings.get("session_headful")),
+    }

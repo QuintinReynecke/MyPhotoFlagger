@@ -17,8 +17,21 @@ import {
 
 const STATUS = {
   ok: { tone: "good", label: "Last scan OK" },
+  partial: { tone: "amber", label: "Partial scan – login notice" },
   login_wall: { tone: "amber", label: "Login wall – partial scan" },
+  empty: { tone: "neutral", label: "Opened, no images" },
   error: { tone: "alert", label: "Could not open page" },
+};
+
+const PLATFORM_LABEL = {
+  facebook: "Facebook",
+  instagram: "Instagram",
+  tiktok: "TikTok",
+  twitter: "X",
+  reddit: "Reddit",
+  pinterest: "Pinterest",
+  youtube: "YouTube",
+  web: "Website",
 };
 
 export default function WatchlistManager({ onScanQueued }) {
@@ -29,6 +42,7 @@ export default function WatchlistManager({ onScanQueued }) {
   const [url, setUrl] = useState("");
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState(null);
+  const [platforms, setPlatforms] = useState({});
 
   const load = useCallback(async () => {
     try {
@@ -43,6 +57,16 @@ export default function WatchlistManager({ onScanQueued }) {
 
   useEffect(() => {
     load();
+    api
+      .get("/api/platforms")
+      .then((body) => {
+        const map = {};
+        body.platforms.forEach((item) => {
+          map[item.key] = item;
+        });
+        setPlatforms(map);
+      })
+      .catch(() => setPlatforms({}));
   }, [load]);
 
   const add = async (event) => {
@@ -88,6 +112,25 @@ export default function WatchlistManager({ onScanQueued }) {
     }
   };
 
+  const detectKey = (value) => {
+    const cleaned = value.trim().toLowerCase();
+    if (!cleaned) return null;
+    const rules = [
+      ["facebook", ["facebook.com", "fb.com", "fb.watch"]],
+      ["instagram", ["instagram.com", "instagr.am"]],
+      ["tiktok", ["tiktok.com"]],
+      ["twitter", ["twitter.com", "x.com"]],
+      ["reddit", ["reddit.com", "redd.it"]],
+      ["pinterest", ["pinterest.com", "pin.it"]],
+      ["youtube", ["youtube.com", "youtu.be"]],
+    ];
+    const host = cleaned.replace(/^https?:\/\//, "").split("/")[0];
+    const match = rules.find(([, hosts]) => hosts.some((item) => host === item || host.endsWith(`.${item}`)));
+    return match ? match[0] : cleaned.includes(".") ? "web" : null;
+  };
+
+  const detected = platforms[detectKey(url)] || null;
+
   const remove = async (entry) => {
     if (!window.confirm(`Stop watching “${entry.label}”?`)) return;
     try {
@@ -119,7 +162,15 @@ export default function WatchlistManager({ onScanQueued }) {
               maxLength={120}
             />
           </Field>
-          <Field label="Public URL" htmlFor="watch-url" hint="https:// is added automatically">
+          <Field
+            label="Public URL"
+            htmlFor="watch-url"
+            hint={
+              detected
+                ? `${detected.name} — ${detected.coverage.split(".")[0]}.`
+                : "https:// is added automatically"
+            }
+          >
             <input
               id="watch-url"
               className={inputClass}
@@ -163,6 +214,9 @@ export default function WatchlistManager({ onScanQueued }) {
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="truncate font-semibold text-ink">{entry.label}</p>
                       <Badge tone={status.tone}>{status.label}</Badge>
+                      <Badge tone="neutral">
+                        {PLATFORM_LABEL[entry.platform] || platforms[entry.platform]?.name || (entry.platform || "web")}
+                      </Badge>
                       {entry.active ? null : <Badge tone="slate">Paused</Badge>}
                     </div>
                     <a

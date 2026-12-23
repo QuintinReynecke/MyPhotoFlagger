@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, formatDateTime, relativeTime } from "../api";
+import AccessPanel from "./AccessPanel";
 import {
   Badge,
   Button,
@@ -33,7 +34,7 @@ const TEST_STATUS = {
   fail: { tone: "alert", icon: "x", label: "Failed" },
 };
 
-export default function ScanRunner({ health, onScanQueued, onScanFinished }) {
+export default function ScanRunner({ health, onScanQueued, onScanFinished, onMatchFound }) {
   const toast = useToast();
   const [status, setStatus] = useState(null);
   const [settings, setSettings] = useState(null);
@@ -344,6 +345,8 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished }) {
           ) : null}
         </Card>
       </div>
+
+      <AccessPanel onFound={onMatchFound} />
 
       <Card className="p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
