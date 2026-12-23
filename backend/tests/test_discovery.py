@@ -60,10 +60,10 @@ def gallery_site(tmp_path, face_a):
     (root / "sitemap.xml").write_text(
         "<?xml version='1.0' encoding='UTF-8'?>"
         "<urlset><url><loc>" + base + "/gallery/photo-album/</loc></url>"
-        "<url><loc>" + base + "/about-us</loc></url></urlset>",
+        "<url><loc>" + base + "/about-us.html</loc></url></urlset>",
         encoding="utf-8",
     )
-    (root / "about-us").write_text("<html><body>nothing here</body></html>")
+    (root / "about-us.html").write_text("<html><body>nothing here</body></html>")
     try:
         yield base
     finally:
@@ -146,6 +146,17 @@ def test_discovery_needs_a_vault_photo():
         )
 
 
+def test_upload_engines_get_a_real_file(face_a):
+    """`rel_path` is relative to the data folder; the engines must find the photo."""
+    from main import _ingest_photo
+
+    photo = _ingest_photo(face_a, "child.jpg")["photo"]
+    resolved = discovery.photo_path(photo)
+    assert resolved == paths.from_rel(photo["rel_path"])
+    assert resolved.exists()
+    assert resolved.parent == paths.vault_dir()
+
+
 # --------------------------------------------------------------------------- #
 # Engine + orchestration against a real local site
 # --------------------------------------------------------------------------- #
@@ -194,6 +205,101 @@ def test_discovery_scan_turns_engine_hits_into_verified_findings(gallery_site, f
     assert match["discovered_via"] == "expand"
     assert match["page_url"].endswith("/gallery/photo-album/")
     assert paths.from_rel(match["screenshot_rel"]).exists()
+
+
+def test_scan_checklist_lists_every_source_and_ticks_it(gallery_site, face_a):
+    """The parent must be able to see which sites were actually checked."""
+    from main import _ingest_photo
+
+    _ingest_photo(face_a, "child.jpg")
+    settings = database.get_settings()
+    settings.update({"page_delay_min": 0, "page_delay_max": 0, "scroll_steps": 0})
+
+    manager = discovery.DiscoveryManager()
+    run = discovery.EngineRun(
+        "expand",
+        "Site expansion · local",
+        pages=[f"{gallery_site}/gallery/photo-album/", f"{gallery_site}/about-us.html"],
+    )
+    entries = manager._entries([run], settings)
+    scan_id = database.create_scan(len(entries))
+    manager._scan(scan_id, settings, entries)
+
+    sources = {source["url"]: source for source in manager.snapshot()["sources"]}
+    assert set(sources) == {entry["url"] for entry in entries}
+
+    album = sources[f"{gallery_site}/gallery/photo-album/"]
+    assert album["status"] == "ok"
+    assert album["images"] >= 1
+    assert album["matches"] == 1
+    assert album["label"]
+
+    empty = sources[f"{gallery_site}/about-us.html"]
+    assert empty["images"] == 0
+    assert empty["matches"] == 0
+    assert empty["status"] in {"ok", "empty"}
+
+
+def test_platform_coverage_says_which_social_sites_were_looked_at():
+    """A missing platform must be visible, not silently absent from the list."""
+    sources = [
+        {
+            "url": "https://www.facebook.com/localclub/posts/1",
+            "platform": "facebook",
+            "status": "login_wall",
+            "images": 0,
+            "matches": 0,
+        },
+        {
+            "url": "https://www.pinterest.com/pin/2",
+            "platform": "pinterest",
+            "status": "ok",
+            "images": 4,
+            "matches": 2,
+        },
+        {
+            "url": "https://blog.example.org/a",
+            "platform": "web",
+            "status": "ok",
+            "images": 3,
+        },
+    ]
+    report = {
+        row["key"]: row for row in discovery.platform_coverage(sources, {"facebook"})
+    }
+
+    assert set(report) == {
+        "instagram",
+        "tiktok",
+        "facebook",
+        "pinterest",
+        "meta",
+        "whatsapp",
+        "reddit",
+        "twitter",
+        "youtube",
+        "web",
+    }
+    assert report["pinterest"]["state"] == "checked"
+    assert (report["pinterest"]["images"], report["pinterest"]["matches"]) == (4, 2)
+    assert report["facebook"]["state"] == "checked", (
+        "a login wall still counts as looked at"
+    )
+    assert report["facebook"]["matches"] == 0
+    assert report["instagram"]["state"] == "missing"
+    assert report["instagram"]["saved"] is False
+    assert report["web"]["state"] == "checked"
+    assert report["web"]["name"] == "Public website"
+
+
+def test_a_saved_but_unscanned_profile_is_not_reported_as_missing():
+    report = {
+        row["key"]: row
+        for row in discovery.platform_coverage([], {"tiktok", "instagram"})
+    }
+    assert report["tiktok"]["state"] == "saved"
+    assert report["tiktok"]["saved"] is True
+    assert report["youtube"]["state"] == "missing"
 
 
 def test_entries_are_deduplicated_and_capped():

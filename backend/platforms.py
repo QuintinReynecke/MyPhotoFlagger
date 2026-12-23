@@ -683,6 +683,32 @@ PLATFORMS: dict[str, Platform] = {
         plan=_youtube_plan,
         html_extractor="youtube",
     ),
+    "meta": Platform(
+        key="meta",
+        name="Meta",
+        hosts=("meta.com", "threads.net", "threads.com"),
+        coverage=(
+            "Meta's public surface is Threads profiles and public Meta company pages. "
+            "Threads serves a public profile grid to anonymous visitors; Facebook posts "
+            "are read through the Facebook adapter."
+        ),
+        login_hint="Threads shows a login banner, but public profile grids stay readable.",
+        plan=_generic_plan,
+        html_extractor="generic",
+    ),
+    "whatsapp": Platform(
+        key="whatsapp",
+        name="WhatsApp",
+        hosts=("whatsapp.com", "wa.me", "chat.whatsapp.com"),
+        coverage=(
+            "WhatsApp chats and group messages are end-to-end encrypted: no scanner can "
+            "read them, and that is by design. Public channel links (whatsapp.com/channel/…) "
+            "are readable and are checked when you paste one."
+        ),
+        login_hint="WhatsApp has no public feed; only public channel links can be read.",
+        plan=_generic_plan,
+        html_extractor="generic",
+    ),
     "school": Platform(
         key="school",
         name="School / daycare / club site",

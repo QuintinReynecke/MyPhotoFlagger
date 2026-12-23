@@ -26,17 +26,20 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, urlparse
 
 import browser as browser_module
 import database
 import paths
 import platforms
+import sources as sources_module
 from playwright.sync_api import sync_playwright
 
 # Wording a provider uses when it refuses an automated query.
 BLOCK_MARKERS = (
     "captcha",
+    "/sorry/",
+    "our systems have detected",
     "are you a robot",
     "unusual traffic",
     "verify you are human",
@@ -188,9 +191,15 @@ def _unwrap(url: str) -> str:
     return url
 
 
+NOISE_HOSTS = ("www.w3.org", "w3.org", "schema.org", "gstatic.com")
+
+
 def _is_noise(url: str) -> bool:
     parsed = urlparse(url)
     if not parsed.scheme.startswith("http") or not parsed.netloc:
+        return True
+    host = parsed.netloc.lower().split(":")[0]
+    if "." not in host or host in NOISE_HOSTS or host.startswith("ads."):
         return True
     path = parsed.path.lower()
     if path.endswith(NOISE_SUFFIXES):
@@ -246,9 +255,97 @@ def harvest(
     return pages, images
 
 
+SOCIAL_PLATFORMS = (
+    "instagram",
+    "tiktok",
+    "facebook",
+    "pinterest",
+    "meta",
+    "whatsapp",
+    "reddit",
+    "twitter",
+    "youtube",
+)
+
+
+def platform_coverage(
+    sources: list[dict[str, Any]], saved_keys: set[str] | None = None
+) -> list[dict[str, Any]]:
+    """One row per platform: was this social site actually looked at?
+
+    ``checked``/``blocked``/``failed``/``waiting`` come from the pages that were
+    opened; ``saved`` means the parent gave us a profile there but this scan did
+    not reach it; ``missing`` means nothing pointing at that platform was in the
+    scan at all — the honest answer, and the one the parent can act on.
+    """
+    saved = set(saved_keys or ())
+    tally: dict[str, dict[str, int]] = {}
+    for source in sources or []:
+        key = source.get("platform") or "web"
+        row = tally.setdefault(
+            key,
+            {
+                "sources": 0,
+                "images": 0,
+                "matches": 0,
+                "opened": 0,
+                "walls": 0,
+                "errors": 0,
+                "waiting": 0,
+            },
+        )
+        row["sources"] += 1
+        row["images"] += int(source.get("images") or 0)
+        row["matches"] += int(source.get("matches") or 0)
+        status = source.get("status") or "queued"
+        if status in {"ok", "partial", "empty"}:
+            row["opened"] += 1
+        elif status == "login_wall":
+            row["walls"] += 1
+            row["opened"] += 1
+        elif status in {"error", "stopped"}:
+            row["errors"] += 1
+        else:
+            row["waiting"] += 1
+
+    report: list[dict[str, Any]] = []
+    for key in (*SOCIAL_PLATFORMS, "web"):
+        platform = platforms.PLATFORMS.get(key)
+        row = tally.get(key, {})
+        if row.get("opened"):
+            state = "checked"
+        elif row.get("waiting"):
+            state = "waiting"
+        elif row.get("errors"):
+            state = "failed"
+        elif key in saved:
+            state = "saved"
+        else:
+            state = "missing"
+        report.append(
+            {
+                "key": key,
+                "name": platform.name
+                if platform
+                else key.replace("web", "The open web"),
+                "state": state,
+                "saved": key in saved,
+                "sources": int(row.get("sources") or 0),
+                "images": int(row.get("images") or 0),
+                "matches": int(row.get("matches") or 0),
+                "hint": platform.login_hint if platform else "",
+            }
+        )
+    return report
+
+
 def _blocked(page_html: str) -> bool:
     lowered = page_html[:200_000].lower()
     return any(marker in lowered for marker in BLOCK_MARKERS)
+
+
+def _blocked_url(url: str) -> bool:
+    return any(marker in (url or "").lower() for marker in BLOCK_MARKERS)
 
 
 # --------------------------------------------------------------------------- #
@@ -275,57 +372,87 @@ def _run_lens(context: Any, image_path: str, limit: int) -> EngineRun:
     run = EngineRun(ENGINES_BY_KEY["lens"].key, ENGINES_BY_KEY["lens"].name)
     url = f"https://lens.google.com/v3/upload?stcs={int(time.time() * 1000)}&ep=subb"
     response = _post_file(context, url, "encoded_image", image_path)
+    if _blocked_url(response.url):
+        return _lens_blocked(run)
     body = response.text()
     if _blocked(body):
-        run.status = "blocked"
-        run.note = (
-            "Google asked for a captcha — solve it in the login window, then retry."
-        )
-        return run
-    run.pages, run.images = harvest(body, "lens", limit=limit)
+        return _lens_blocked(run)
+    # The upload answer is a JavaScript shell: the results only exist once the
+    # page runs, so open it like a visitor instead of reading the raw response.
+    page = context.new_page()
+    try:
+        page.goto(response.url, wait_until="domcontentloaded", timeout=45_000)
+        if _blocked_url(page.url):
+            return _lens_blocked(run)
+        page.wait_for_timeout(2000)
+        try:
+            page.wait_for_load_state("networkidle", timeout=10_000)
+        except Exception:
+            pass
+        rendered = page.content()
+    finally:
+        page.close()
+    if _blocked(rendered):
+        return _lens_blocked(run)
+    run.pages, run.images = harvest(rendered, "lens", limit=limit)
     return _finish(run)
+
+
+def _lens_blocked(run: EngineRun) -> EngineRun:
+    run.status = "blocked"
+    run.note = "Google asked for a captcha — solve it in the login window, then retry."
+    return run
 
 
 def _run_yandex(context: Any, image_path: str, limit: int) -> EngineRun:
     run = EngineRun(ENGINES_BY_KEY["yandex"].key, ENGINES_BY_KEY["yandex"].name)
-    upload_url = (
-        "https://yandex.com/images-apphost/image-download"
-        "?cbird=111&images_avatars_size=preview"
-    )
-    response = _post_file(context, upload_url, "upfile", image_path)
-    body = response.text()
-    if _blocked(body):
-        run.status = "blocked"
-        run.note = (
-            "Yandex asked for a captcha — solve it in the login window, then retry."
-        )
-        return run
-    try:
-        cbir_id = response.json().get("cbir_id")
-    except Exception:
-        cbir_id = None
-    if not cbir_id:
-        run.status = "empty"
-        run.note = "Yandex accepted the upload but returned no search id."
-        return run
-
     page = context.new_page()
     try:
+        # The old apphost upload endpoint now answers "Incorrect avatar size", so
+        # upload through the search page the way a visitor does.
         page.goto(
-            f"https://yandex.com/images/search?rpt=imageview&cbir_id={quote(str(cbir_id))}",
-            wait_until="domcontentloaded",
-            timeout=45_000,
+            "https://yandex.com/images/", wait_until="domcontentloaded", timeout=45_000
         )
-        page.wait_for_timeout(1500)
+        picker = page.query_selector('input[type="file"]')
+        if picker is None:
+            run.status = "error"
+            run.note = "Yandex did not offer an upload field."
+            return run
+        picker.set_input_files(image_path)
+        if not _wait_for_yandex_results(page):
+            blocked = _blocked(page.content()) or _blocked_url(page.url)
+            if blocked:
+                return _yandex_blocked(run)
+            run.status = "empty"
+            run.note = "Yandex accepted the upload but showed no result page."
+            return run
+        page.wait_for_timeout(2500)
         result_html = page.content()
+        result_url = page.url
     finally:
         page.close()
-    if _blocked(result_html):
-        run.status = "blocked"
-        run.note = "Yandex showed a captcha instead of results."
-        return run
+    if _blocked(result_html) or _blocked_url(result_url):
+        return _yandex_blocked(run)
     run.pages, run.images = harvest(result_html, "yandex", limit=limit)
     return _finish(run)
+
+
+def _wait_for_yandex_results(page: Any, timeout_ms: int = 30_000) -> bool:
+    deadline = time.monotonic() + timeout_ms / 1000
+    while time.monotonic() < deadline:
+        url = page.url or ""
+        if "rpt=imageview" in url or "cbir_id" in url:
+            return True
+        if _blocked_url(url):
+            return False
+        page.wait_for_timeout(500)
+    return False
+
+
+def _yandex_blocked(run: EngineRun) -> EngineRun:
+    run.status = "blocked"
+    run.note = "Yandex asked for a captcha — solve it in the login window, then retry."
+    return run
 
 
 def _same_site(url: str, base: str) -> bool:
@@ -506,6 +633,14 @@ def entry_label(run: EngineRun, url: str) -> str:
     return f"{run.name} · {_host(url)}"
 
 
+def photo_path(photo: dict[str, Any]) -> Path:
+    """`rel_path` is relative to the data folder, not to the vault folder."""
+    path = paths.from_rel(photo.get("rel_path"))
+    if path is None or not path.exists():
+        raise FileNotFoundError(f"reference photo for #{photo.get('id')} is gone")
+    return path
+
+
 def plural(count: int, noun: str) -> str:
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
@@ -515,8 +650,6 @@ class DiscoveryRequest:
     photo_ids: list[int] | None = None
     engines: list[str] | None = None
     seed_urls: list[str] | None = None
-    # One-button searches never keep the photo they were given.
-    purge_uploads: bool = False
 
 
 class DiscoveryManager:
@@ -529,6 +662,7 @@ class DiscoveryManager:
         self._scanner: Any | None = None
         self._stop = threading.Event()
         self._log: list[dict[str, Any]] = []
+        self._saved_platforms: set[str] = set()
         self._status: dict[str, Any] = {
             "state": "idle",
             "scan_id": None,
@@ -545,6 +679,9 @@ class DiscoveryManager:
             "login_walls": 0,
             "current_label": "",
             "current_url": "",
+            "sources": [],
+            "platforms": [],
+            "cleared": 0,
             "message": "No automatic search has run yet.",
         }
 
@@ -572,6 +709,12 @@ class DiscoveryManager:
             status = dict(self._status)
             status["log"] = list(self._log)
             status["engines"] = [dict(engine) for engine in status["engines"]]
+            status["sources"] = [dict(source) for source in status.get("sources", [])]
+            status["platforms"] = (
+                platform_coverage(status["sources"], self._saved_platforms)
+                if status["sources"]
+                else []
+            )
             scanner = self._scanner
         if scanner is not None and self.is_running():
             outcome = scanner.outcome
@@ -624,11 +767,7 @@ class DiscoveryManager:
 
         seeds = [seed for seed in (request.seed_urls or []) if seed.startswith("http")]
         if "expand" in engines and not seeds:
-            seeds = [
-                entry["url"]
-                for entry in database.list_watchlist()
-                if entry.get("active") and str(entry.get("url", "")).startswith("http")
-            ][:20]
+            seeds = sources_module.scan_seeds()
             if not seeds:
                 engines = [key for key in engines if key != "expand"]
                 if not engines:
@@ -655,13 +794,16 @@ class DiscoveryManager:
                 "login_walls": 0,
                 "current_label": "",
                 "current_url": "",
+                "sources": [],
+                "platforms": [],
+                "cleared": 0,
                 "message": "Asking the search engines where this photo appears…",
             }
             self._scanner = None
 
         self._thread = threading.Thread(
             target=self._worker,
-            args=(scan_id, settings, chosen, engines, seeds, request.purge_uploads),
+            args=(scan_id, settings, chosen, engines, seeds),
             name=f"kidguard-discover-{scan_id}",
             daemon=True,
         )
@@ -678,6 +820,36 @@ class DiscoveryManager:
         self.add_log("warn", "Stop requested — finishing the current page…")
         return True
 
+    def reset(self) -> None:
+        """Clear the last report so the next session starts from a blank page."""
+        if self.is_running():
+            return
+        with self._lock:
+            self._scanner = None
+            self._saved_platforms = set()
+            self._log.clear()
+            self._status = {
+                "state": "idle",
+                "scan_id": None,
+                "stage": "idle",
+                "started_at": None,
+                "finished_at": None,
+                "engines": [],
+                "sources_found": 0,
+                "pages_total": 0,
+                "pages_done": 0,
+                "images_scanned": 0,
+                "matches_found": 0,
+                "duplicates": 0,
+                "login_walls": 0,
+                "current_label": "",
+                "current_url": "",
+                "sources": [],
+                "platforms": [],
+                "cleared": 0,
+                "message": "No automatic search has run yet.",
+            }
+
     # -- worker -------------------------------------------------------- #
     def _set(self, **fields: Any) -> None:
         with self._lock:
@@ -690,7 +862,6 @@ class DiscoveryManager:
         photos: list[dict[str, Any]],
         engines: list[str],
         seeds: list[str],
-        purge_uploads: bool = False,
     ) -> None:
         runs: list[EngineRun] = []
         status = "completed"
@@ -698,13 +869,14 @@ class DiscoveryManager:
         limit = int(settings.get("discovery_max_candidates", 400))
         try:
             runs = self._discover(settings, photos, engines, seeds, limit)
-            entries = self._entries(runs, settings)
+            entries = self._entries(runs, settings, seeds)
             if not entries:
                 status = "empty"
                 message = "The engines returned no public sources to check."
                 self.add_log("warn", message)
                 return
             self._scan(scan_id, settings, entries)
+            sources_module.record_engines(runs)
             outcome = self._scanner.outcome if self._scanner is not None else None
             if outcome is not None:
                 status = outcome.status
@@ -754,20 +926,13 @@ class DiscoveryManager:
             )
             with self._lock:
                 self._scanner = None
-            if purge_uploads:
-                photos = database.list_ephemeral_photos()
-                database.purge_ephemeral_photos()
-                for photo in photos:
-                    path = paths.from_rel(photo.get("rel_path"))
-                    if path is not None:
-                        path.unlink(missing_ok=True)
-                if photos:
-                    self.add_log(
-                        "info",
-                        f"Deleted the {plural(len(photos), 'photo')} you uploaded — "
-                        "only the evidence for the findings below is kept.",
-                    )
-                self._set(uploads_deleted=True)
+            kept = database.list_ephemeral_photos()
+            if kept:
+                self.add_log(
+                    "info",
+                    f"Kept the {plural(len(kept), 'photo')} you uploaded so you can "
+                    "compare it with the findings. Delete it with “Finish session”.",
+                )
 
     def _discover(
         self,
@@ -778,7 +943,6 @@ class DiscoveryManager:
         limit: int,
     ) -> list[EngineRun]:
         runs: list[EngineRun] = []
-        vault_dir = paths.vault_dir()
         with sync_playwright() as playwright:
             browser, context, info = browser_module.build_context(playwright, settings)
             self.add_log(
@@ -815,7 +979,13 @@ class DiscoveryManager:
                     for photo in photos[:3]:
                         if self._stop.is_set():
                             break
-                        image_path = str(vault_dir / photo["rel_path"])
+                        try:
+                            image_path = str(photo_path(photo))
+                        except FileNotFoundError as error:
+                            self.add_log(
+                                "warn", f"Skipping photo #{photo['id']}: {error}"
+                            )
+                            continue
                         self._set(current_label=engine.name, current_url="")
                         self.add_log(
                             "info",
@@ -844,17 +1014,55 @@ class DiscoveryManager:
                         pass
         return runs
 
+    def mark_cleared(self, count: int) -> None:
+        """How many findings of the previous search this one swept away."""
+        self._set(cleared=int(count))
+        if count:
+            self.add_log(
+                "info",
+                f"Cleared {count} finding{'' if count == 1 else 's'} from the previous "
+                "search — verified leaks and false positives were kept.",
+            )
+
+    def _source_done(self, source: dict[str, Any]) -> None:
+        with self._lock:
+            sources = self._status.get("sources") or []
+            for item in sources:
+                if item.get("url") == source.get("url"):
+                    item.update(
+                        platform=source.get("platform") or item.get("platform", ""),
+                        platform_name=source.get("platform_name") or "",
+                        status=source.get("status") or "ok",
+                        images=int(source.get("images") or 0),
+                        matches=int(source.get("matches") or 0),
+                        note=source.get("note") or "",
+                    )
+                    break
+            self._status["sources"] = sources
+        sources_module.record_outcome(source)
+
     def _record(self, run: EngineRun) -> None:
         with self._lock:
             self._status["engines"].append(run.as_json())
             self._status["sources_found"] += len(run.pages) + len(run.images)
 
     def _entries(
-        self, runs: list[EngineRun], settings: dict[str, Any]
+        self,
+        runs: list[EngineRun],
+        settings: dict[str, Any],
+        seeds: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         cap = int(settings.get("discovery_max_pages", 40))
         entries: list[dict[str, Any]] = []
         seen: set[str] = set()
+        # The places the parent chose are scanned even when the engines propose
+        # more pages than the cap allows.
+        for seed in sources_module.seed_entries(list(seeds or [])):
+            key = database.normalize_media_url(seed["url"])
+            if key in seen:
+                continue
+            seen.add(key)
+            entries.append({**seed, "discovered_via": "saved"})
         for run in runs:
             for url in run.pages:
                 key = database.normalize_media_url(url)
@@ -887,12 +1095,41 @@ class DiscoveryManager:
     def _scan(
         self, scan_id: int, settings: dict[str, Any], entries: list[dict[str, Any]]
     ) -> None:
+        # Which platforms the parent pointed us at, so an unchecked one can be
+        # told apart from one they never added.
+        saved = {
+            row["key"]
+            for row in database.list_sites()
+            if row.get("enabled") and row.get("kind") == "platform"
+        }
+        for entry in database.list_watchlist():
+            if entry.get("active") and str(entry.get("url", "")).startswith("http"):
+                saved.add(platforms.detect(entry["url"]).key)
+        with self._lock:
+            self._saved_platforms = saved
         scanner_class = self._scanner_class_()
+        # The whole list is visible up front so the parent can see exactly which
+        # sites are being checked, and watch them get ticked off.
+        self._set(
+            sources=[
+                {
+                    "url": entry.get("url", ""),
+                    "label": entry.get("label") or entry.get("url", ""),
+                    "platform": entry.get("platform") or "",
+                    "status": "queued",
+                    "images": 0,
+                    "matches": 0,
+                    "note": "",
+                }
+                for entry in entries
+            ]
+        )
         scanner = scanner_class(
             settings=settings,
             vault_index=database.vault_index(),
             scan_id=scan_id,
             log=self.add_log,
+            on_source=self._source_done,
             stop_event=self._stop,
         )
         with self._lock:

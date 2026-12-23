@@ -186,6 +186,8 @@ class Scanner:
     vault_index: list[dict[str, Any]]
     scan_id: int | None = None
     log: Callable[[str, str], None] = lambda level, message: None
+    # Called once per source with what it yielded, so the UI can show a checklist.
+    on_source: Callable[[dict[str, Any]], None] = lambda source: None
     stop_event: Any = None
     max_pages: int | None = None
     outcome: ScanOutcome = field(default_factory=ScanOutcome)
@@ -261,7 +263,10 @@ class Scanner:
                         break
                     if self.max_pages is not None and index >= self.max_pages:
                         break
-                    self._scan_entry(context, entry)
+                    matches_before = self.outcome.matches_found
+                    source = self._scan_entry(context, entry) or {}
+                    source["matches"] = self.outcome.matches_found - matches_before
+                    self.on_source(source)
                     if index < len(entries) - 1 and not self._stopped():
                         delay = random.uniform(  # noqa: S311 - jitter, not a secret
                             float(self.settings.get("page_delay_min", 1.0)),
@@ -290,7 +295,7 @@ class Scanner:
     # ------------------------------------------------------------------ #
     # One watchlist page
     # ------------------------------------------------------------------ #
-    def _scan_entry(self, context: Any, entry: dict[str, Any]) -> None:
+    def _scan_entry(self, context: Any, entry: dict[str, Any]) -> dict[str, Any]:
         label = entry.get("label") or entry.get("url", "")
         entry_url = entry.get("url", "")
         platform = platforms.PLATFORMS.get(
@@ -413,6 +418,16 @@ class Scanner:
                     if messages
                     else "Scan finished",
                 )
+        return {
+            "url": entry_url,
+            "label": label,
+            "site_id": entry.get("site_id"),
+            "platform": platform.key,
+            "platform_name": platform.name,
+            "status": status,
+            "images": checked,
+            "note": " ".join(messages),
+        }
 
     def _scan_attempt(
         self,
@@ -451,6 +466,7 @@ class Scanner:
                     "warn", f"{label}: {attempt.tier} view answered HTTP {http_status}"
                 )
                 return (
+                    0,
                     0,
                     f"{attempt.tier} view answered HTTP {http_status}",
                     False,
@@ -799,10 +815,10 @@ class Scanner:
 
             photo_id = int(match["vault_photo_id"])
             page_url = snapshot.get("pageUrl") or entry["url"]
-            existing = database.find_match_by_image(photo_id, url, page_url)
+            existing = database.find_match_by_image(photo_id, url, page_url, account)
             if existing is None and (entry_for_match or {}).get("ephemeral"):
                 existing = database.find_match_by_site(
-                    url, page_url, exclude_photo_id=photo_id
+                    url, page_url, exclude_photo_id=photo_id, account_name=account
                 )
             if existing:
                 self.outcome.duplicates += 1
@@ -840,6 +856,7 @@ class Scanner:
                 scan_url=(capture or {}).get("scan_url", ""),
                 capture_tier=(capture or {}).get("tier", ""),
                 discovered_via=(capture or {}).get("discovered_via", ""),
+                found_phash=analysis.phash_hex,
             )
             self.outcome.matches_found += 1
             self.last_match = record

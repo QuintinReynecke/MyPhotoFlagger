@@ -41,8 +41,12 @@ function Brand() {
         <Icon name="shield" className="size-5" filled />
       </span>
       <div className="leading-none">
-        <p className="font-display text-[21px] tracking-tight text-ink">KidGuard</p>
-        <p className="mt-1 text-[10px] font-semibold uppercase tracking-[0.22em] text-brand">Local</p>
+        <p className="font-display text-[21px] tracking-tight text-ink">
+          KidGuard
+        </p>
+        <p className="mt-1 text-[10px] font-semibold uppercase tracking-[0.22em] text-brand">
+          Local
+        </p>
       </div>
     </div>
   );
@@ -60,10 +64,15 @@ function NavButton({ section, active, count, onClick }) {
           : "border-transparent text-ink-soft hover:border-line hover:bg-white"
       }`}
     >
-      <Icon name={section.icon} className={`size-4 shrink-0 ${active ? "text-brand" : "text-ink-faint group-hover:text-ink-soft"}`} />
+      <Icon
+        name={section.icon}
+        className={`size-4 shrink-0 ${active ? "text-brand" : "text-ink-faint group-hover:text-ink-soft"}`}
+      />
       <span className="min-w-0 flex-1">
         <span className="block text-sm font-semibold">{section.label}</span>
-        <span className="block truncate text-[11px] text-ink-faint">{section.hint}</span>
+        <span className="block truncate text-[11px] text-ink-faint">
+          {section.hint}
+        </span>
       </span>
       {count ? (
         <span
@@ -86,16 +95,28 @@ function sectionFromHash() {
   return "home";
 }
 
-function MoreOptions({ section, navigate, health, onScanFinished, onMatchFound, refreshStats }) {
+function MoreOptions({
+  section,
+  navigate,
+  health,
+  onScanFinished,
+  onMatchFound,
+  refreshStats,
+}) {
   const active = EXTRA_IDS.includes(section) ? section : "watchlist";
   return (
     <div className="space-y-5">
       <div>
-        <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-ink-faint">Optional</p>
-        <h1 className="mt-1 font-display text-3xl tracking-tight text-ink">More options</h1>
+        <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-ink-faint">
+          Optional
+        </p>
+        <h1 className="mt-1 font-display text-3xl tracking-tight text-ink">
+          More options
+        </h1>
         <p className="mt-2 max-w-2xl text-sm leading-relaxed text-ink-soft">
-          You do not need any of this to scan a photo. These are the extra tools: sites you want
-          checked again, the self-test, and the full history.
+          You do not need any of this to scan a photo. These are the extra
+          tools: sites you want checked again, the self-test, and the full
+          history.
         </p>
       </div>
 
@@ -151,7 +172,8 @@ function Dashboard() {
 
   const navigate = useCallback((next) => {
     setSection(next);
-    if (window.location.hash !== `#${next}`) window.history.replaceState(null, "", `#${next}`);
+    if (window.location.hash !== `#${next}`)
+      window.history.replaceState(null, "", `#${next}`);
   }, []);
 
   const refreshStats = useCallback(async () => {
@@ -187,15 +209,18 @@ function Dashboard() {
         navigate("matches");
         toast.push(
           `Scan finished: ${status.matches_found} possible match${status.matches_found > 1 ? "es" : ""} waiting for your review.`,
-          "error"
+          "error",
         );
       } else if (status.state === "error") {
         toast.push(status.message || "The scan could not finish.", "error");
       } else {
-        toast.push(status.message || "Scan finished — nothing matched this time.", "success");
+        toast.push(
+          status.message || "Scan finished — nothing matched this time.",
+          "success",
+        );
       }
     },
-    [navigate, refreshStats, toast]
+    [navigate, refreshStats, toast],
   );
 
   const counts = {
@@ -230,14 +255,22 @@ function Dashboard() {
           </div>
           <div className="text-[11px] leading-relaxed text-ink-faint">
             <p className="flex items-center gap-1.5">
-              <span className={`size-1.5 rounded-full ${faceReady ? "bg-good" : "bg-amber"}`} />
-              {faceReady ? `Face engine ready · ${health?.engine?.face?.model}` : "Hash matching only"}
+              <span
+                className={`size-1.5 rounded-full ${faceReady ? "bg-good" : "bg-amber"}`}
+              />
+              {faceReady
+                ? `Face engine ready · ${health?.engine?.face?.model}`
+                : "Hash matching only"}
             </p>
             <p className="mt-1">
-              {health?.version ? `Version ${health.version}` : "Connecting to the local server…"}
+              {health?.version
+                ? `Version ${health.version}`
+                : "Connecting to the local server…"}
             </p>
             {stats?.last_scan ? (
-              <p className="mt-1">Last scan {relativeTime(stats.last_scan.started_at)}</p>
+              <p className="mt-1">
+                Last scan {relativeTime(stats.last_scan.started_at)}
+              </p>
             ) : null}
           </div>
         </div>
@@ -247,9 +280,14 @@ function Dashboard() {
         <header className="sticky top-0 z-30 border-b border-line bg-paper/90 px-4 py-3 backdrop-blur lg:hidden">
           <div className="flex items-center justify-between">
             <Brand />
-            <Badge tone="brand" icon="lock">Local only</Badge>
+            <Badge tone="brand" icon="lock">
+              Local only
+            </Badge>
           </div>
-          <nav className="scrollbar-thin mt-3 flex gap-1.5 overflow-x-auto pb-0.5" aria-label="Sections">
+          <nav
+            className="scrollbar-thin mt-3 flex gap-1.5 overflow-x-auto pb-0.5"
+            aria-label="Sections"
+          >
             {SECTIONS.map((item) => (
               <button
                 key={item.id}
@@ -264,7 +302,13 @@ function Dashboard() {
                 <Icon name={item.icon} className="size-3.5" />
                 {item.label}
                 {counts[item.id] ? (
-                  <span className={section === item.id ? "text-paper/75" : "text-ink-faint"}>{counts[item.id]}</span>
+                  <span
+                    className={
+                      section === item.id ? "text-paper/75" : "text-ink-faint"
+                    }
+                  >
+                    {counts[item.id]}
+                  </span>
                 ) : null}
               </button>
             ))}
@@ -273,7 +317,10 @@ function Dashboard() {
 
         <main className="mx-auto w-full max-w-6xl px-4 py-7 sm:px-6 lg:px-10 lg:py-10">
           {section === "home" ? (
-            <QuickScan onMatchFound={refreshStats} />
+            <QuickScan
+              onMatchFound={refreshStats}
+              onOpenSavedSites={() => navigate("watchlist")}
+            />
           ) : (
             <MoreOptions
               section={section}
@@ -287,8 +334,12 @@ function Dashboard() {
 
           <footer className="mt-12 border-t border-line pt-5 text-[11px] leading-relaxed text-ink-faint">
             <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="font-semibold text-ink-soft">KidGuard Local · Phase 1</span>
-              <span>Detection and evidence logging only — no automatic reporting.</span>
+              <span className="font-semibold text-ink-soft">
+                KidGuard Local · Phase 1
+              </span>
+              <span>
+                Detection and evidence logging only — no automatic reporting.
+              </span>
             </p>
             <p className="mt-2">
               Saved sites, the engine self-test and the full history live under{" "}
@@ -304,8 +355,11 @@ function Dashboard() {
             <p className="mt-1">
               {health?.data_dir ? (
                 <>
-                  Everything is stored in <span className="font-mono text-ink-soft">{health.data_dir}</span>. You can copy
-                  that folder to back up your vault and evidence.
+                  Everything is stored in{" "}
+                  <span className="font-mono text-ink-soft">
+                    {health.data_dir}
+                  </span>
+                  . You can copy that folder to back up your vault and evidence.
                 </>
               ) : (
                 "Everything stays on this computer."

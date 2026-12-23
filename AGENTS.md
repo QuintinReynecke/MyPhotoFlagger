@@ -76,12 +76,13 @@ Flow: `POST /api/discover` → `DiscoveryManager` (thread) → engines propose p
 ## The one-button flow (front page)
 
 `QuickScan.jsx` → `POST /api/quick/photos` → `POST /api/quick/scan` → `session.start_quick_scan`
-→ `DiscoveryManager` with `DiscoveryRequest(purge_uploads=True)`.
+→ `DiscoveryManager` → `POST /api/quick/finish` → `session.finish`.
 
-- **Uploads must not survive the search.** The photo is a real `vault_photos` row flagged
-  `ephemeral` so the matcher can use it unchanged, but `purge_uploads` deletes the row, its hashes,
-  faces and file when the job ends (also at startup, and on `DELETE /api/quick/photos`). Do not
-  "keep it cached for next time" — that breaks the promise on the front page.
+- **Uploads survive the search, not the session.** The photo is a real `vault_photos` row flagged
+  `ephemeral` so the matcher can use it unchanged. It is kept after the scan on purpose: the parent
+  needs their own picture next to the suspect one. `session.finish()` (`POST /api/quick/finish`)
+  deletes the row, its hashes, faces and file and resets the report; startup purges leftovers and
+  `DELETE /api/quick/photos` deletes on demand. Never re-add a purge at the end of the scan.
 - **A finding outlives its photo.** `matches.vault_photo_id` is nullable (`ON DELETE SET NULL`) and
   `matches.reference_rel` points at a copy of the reference photo the scanner writes into
   `evidence/pending/`. `evidence.reference_path()` prefers that copy, so the side-by-side proof,
@@ -90,8 +91,17 @@ Flow: `POST /api/discover` → `DiscoveryManager` (thread) → engines propose p
 - **Deleting a vault photo still deletes its findings** (`database.delete_vault_photo`) — that is
   the explicit "remove this photo and what came from it" action. Ephemeral purging goes through
   `purge_ephemeral_photos()` instead, which detaches instead of deleting.
-- **Dedupe for ephemeral references** cannot key on the photo id (it changes every session), so
-  `Scanner` also asks `database.find_match_by_site(image_url, page_url)` for ephemeral entries.
+- **A finding is identified by link + author, never by photo hash.** Two different links to the
+  same picture are two findings (each is separately reportable); the same link on the same page from
+  the same account is stored once, however many times the page repeats it or however often the page
+  is re-scanned. `Scanner` asks `database.find_match_by_image()` first and
+  `database.find_match_by_site()` for ephemeral entries (the photo id changes every session); both
+  compare `normalize_media_url(image_url)` and `account_name`. Do not collapse distinct URLs by
+  pHash — Pinterest-style size variants are different pages and the parent can act on each.
+- **Every scanned site is reported.** `Scanner.on_source` fires once per entry with
+  `{url,label,platform,status,images,matches,note}`; `DiscoveryManager._scan` pre-seeds
+  `status["sources"]` with every entry as `queued` and `_source_done` fills them in. The front page
+  renders it as a collapsible checklist (`SourceChecklist.jsx`) so nobody has to trust a count.
 - **Consent still gates the engines.** `session.engines_available()` returns `expand` only without
   consent; with consent it returns `lens`, `yandex`, `expand`. The front page asks the consent
   question once and can run a saved-sites-only search in the meantime — keep that escape hatch,
@@ -115,6 +125,16 @@ Flow: `POST /api/discover` → `DiscoveryManager` (thread) → engines propose p
   `account_from_url`) — keep them testable without a browser; `tests/test_platforms.py` covers them.
 - **`entry["platform"]` overrides detection** for a watchlist row (used by tests to point an
   adapter at a local fixture server).
+- **Every new search starts clean.** `session.clear_earlier_findings()` runs at the start of both
+  scan entry points (`session.start_quick_scan`, `POST /api/scans/run`) and deletes `pending`
+  matches plus their `evidence/pending` copies; `verified` (locked evidence) and `false_positive`
+  (the ignore list) survive because the parent decided on them. `DiscoveryManager.mark_cleared()`
+  carries the count into the scan snapshot as `cleared`, and both scan UIs say it out loud.
+- **Platform coverage is reported, not implied** (`discovery.platform_coverage`): one row per
+  social platform (`facebook`, `instagram`, `tiktok`, `twitter`, `reddit`, `pinterest`, `youtube`)
+  plus `web`, with `checked`/`waiting`/`failed`/`saved`/`missing` derived from the source records.
+  Nothing is saved for a platform → the state is `missing`, and the checklist nudges the parent to
+  add the profile link instead of quietly omitting the platform.
 - **Evidence lifecycle:** `pending/` → `verified/match_<id>/` on verification; deleting a match
   removes its evidence folder. Bundle export (`?kind=bundle`) must stay gated on `status == "verified"` (409 otherwise). Bulk review reuses `_review_match` (main.py) so single and bulk paths
   cannot drift; bulk export (`POST /api/matches/bulk/export`) zips one `finding-<id>/` folder per

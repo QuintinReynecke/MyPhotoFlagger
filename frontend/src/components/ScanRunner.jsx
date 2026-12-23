@@ -37,7 +37,12 @@ const TEST_STATUS = {
   fail: { tone: "alert", icon: "x", label: "Failed" },
 };
 
-export default function ScanRunner({ health, onScanQueued, onScanFinished, onMatchFound }) {
+export default function ScanRunner({
+  health,
+  onScanQueued,
+  onScanFinished,
+  onMatchFound,
+}) {
   const toast = useToast();
   const [status, setStatus] = useState(null);
   const [settings, setSettings] = useState(null);
@@ -64,7 +69,11 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
       } catch {
         /* keep polling quietly */
       }
-      if (!cancelled) timer = window.setTimeout(tick, body?.state === "running" ? 1200 : 5000);
+      if (!cancelled)
+        timer = window.setTimeout(
+          tick,
+          body?.state === "running" ? 1200 : 5000,
+        );
     };
     tick();
     return () => {
@@ -77,7 +86,9 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
     api
       .get("/api/settings")
       .then(setSettings)
-      .catch((error) => toast.push(`Could not load settings: ${error.message}`, "error"));
+      .catch((error) =>
+        toast.push(`Could not load settings: ${error.message}`, "error"),
+      );
   }, [toast]);
 
   useEffect(() => {
@@ -91,7 +102,13 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
   const startScan = async (payload) => {
     setStarting(true);
     try {
-      await api.post("/api/scans/run", payload);
+      const started = await api.post("/api/scans/run", payload);
+      if (started?.cleared) {
+        toast.push(
+          `Cleared ${started.cleared} finding(s) from the previous scan. Verified leaks were kept.`,
+          "success",
+        );
+      }
       previousRunning.current = true;
       setStatus(await api.get("/api/scans/status"));
       onScanQueued?.();
@@ -135,7 +152,7 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
         body.overall === "pass"
           ? "Self-test passed — the local engines work on this machine."
           : "Self-test finished with warnings. Check the details below.",
-        body.overall === "pass" ? "success" : "warning"
+        body.overall === "pass" ? "success" : "warning",
       );
     } catch (error) {
       toast.push(error.message, "error");
@@ -146,7 +163,9 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
 
   const faceEngine = health?.engine?.face;
   const pagesTotal = status?.pages_total || 0;
-  const progress = pagesTotal ? Math.min(100, Math.round(((status?.pages_done || 0) / pagesTotal) * 100)) : 0;
+  const progress = pagesTotal
+    ? Math.min(100, Math.round(((status?.pages_done || 0) / pagesTotal) * 100))
+    : 0;
 
   return (
     <div className="space-y-6">
@@ -156,7 +175,9 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
         description="KidGuard opens each public page in a hidden browser on this computer, scrolls it, and compares every visible photo with your vault."
         action={
           <Badge tone={faceEngine?.available ? "brand" : "slate"} icon="shield">
-            {faceEngine?.available ? `Face engine ready · ${faceEngine.model}` : "Hash matching only"}
+            {faceEngine?.available
+              ? `Face engine ready · ${faceEngine.model}`
+              : "Hash matching only"}
           </Badge>
         }
       />
@@ -167,15 +188,25 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
             <div className="flex items-center gap-2">
               <span
                 className={`size-2 rounded-full ${
-                  running ? "animate-pulse bg-good" : status?.state === "error" ? "bg-alert" : "bg-ink-faint/40"
+                  running
+                    ? "animate-pulse bg-good"
+                    : status?.state === "error"
+                      ? "bg-alert"
+                      : "bg-ink-faint/40"
                 }`}
               />
-              <h3 className="text-lg text-ink">{STATE_LABEL[status?.state] || "Ready"}</h3>
-              {status?.scan_id ? <Badge tone="neutral">run #{status.scan_id}</Badge> : null}
+              <h3 className="text-lg text-ink">
+                {STATE_LABEL[status?.state] || "Ready"}
+              </h3>
+              {status?.scan_id ? (
+                <Badge tone="neutral">run #{status.scan_id}</Badge>
+              ) : null}
             </div>
             <p className="mt-0.5 text-sm text-ink-soft">
               {status?.message || "No scan has run yet."}
-              {status?.current_label && running ? ` · now: ${status.current_label}` : ""}
+              {status?.current_label && running
+                ? ` · now: ${status.current_label}`
+                : ""}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -184,7 +215,12 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
                 Stop scan
               </Button>
             ) : (
-              <Button icon="play" size="lg" onClick={() => startScan({})} disabled={starting}>
+              <Button
+                icon="play"
+                size="lg"
+                onClick={() => startScan({})}
+                disabled={starting}
+              >
                 {starting ? "Starting…" : "Run Scan Now"}
               </Button>
             )}
@@ -200,23 +236,44 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
               />
             </div>
             <div className="mt-2 grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
-              <Metric label="Pages" value={`${status?.pages_done || 0}/${pagesTotal}`} />
-              <Metric label="Images checked" value={status?.images_scanned || 0} />
-              <Metric label="Matches" value={status?.matches_found || 0} tone={status?.matches_found ? "good" : undefined} />
-              <Metric label="Login walls" value={status?.login_walls || 0} tone={status?.login_walls ? "amber" : undefined} />
+              <Metric
+                label="Pages"
+                value={`${status?.pages_done || 0}/${pagesTotal}`}
+              />
+              <Metric
+                label="Images checked"
+                value={status?.images_scanned || 0}
+              />
+              <Metric
+                label="Matches"
+                value={status?.matches_found || 0}
+                tone={status?.matches_found ? "good" : undefined}
+              />
+              <Metric
+                label="Login walls"
+                value={status?.login_walls || 0}
+                tone={status?.login_walls ? "amber" : undefined}
+              />
             </div>
             {status?.started_at ? (
               <p className="mt-2 text-[11px] text-ink-faint">
-                Started {relativeTime(status.started_at)} · {formatDateTime(status.started_at)}
-                {status?.finished_at ? ` · finished ${relativeTime(status.finished_at)}` : ""}
+                Started {relativeTime(status.started_at)} ·{" "}
+                {formatDateTime(status.started_at)}
+                {status?.finished_at
+                  ? ` · finished ${relativeTime(status.finished_at)}`
+                  : ""}
               </p>
             ) : null}
           </div>
 
           <div>
             <div className="mb-1.5 flex items-center justify-between">
-              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-ink-faint">Activity log</p>
-              <span className="text-[11px] text-ink-faint">{status?.log?.length || 0} entries</span>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-ink-faint">
+                Activity log
+              </p>
+              <span className="text-[11px] text-ink-faint">
+                {status?.log?.length || 0} entries
+              </span>
             </div>
             <div
               ref={logRef}
@@ -226,9 +283,15 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
                 status.log.map((entry, index) => (
                   <div key={`${entry.ts}-${index}`} className="flex gap-2">
                     <span className="shrink-0 text-ink-faint">
-                      {new Date(entry.ts).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+                      {new Date(entry.ts).toLocaleTimeString(undefined, {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                        second: "2-digit",
+                      })}
                     </span>
-                    <span className={LOG_TONE[entry.level] || "text-ink-soft"}>{entry.message}</span>
+                    <span className={LOG_TONE[entry.level] || "text-ink-soft"}>
+                      {entry.message}
+                    </span>
                   </div>
                 ))
               ) : (
@@ -246,10 +309,12 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
       <div className="grid gap-4 lg:grid-cols-2">
         <Card className="p-5">
           <h3 className="flex items-center gap-2 text-lg text-ink">
-            <Icon name="link" className="size-4 text-brand" /> Check a link right now
+            <Icon name="link" className="size-4 text-brand" /> Check a link
+            right now
           </h3>
           <p className="mt-1 text-sm text-ink-soft">
-            Found a suspect page? Paste the public URL and scan it immediately — no need to add it to the watchlist.
+            Found a suspect page? Paste the public URL and scan it immediately —
+            no need to add it to the watchlist.
           </p>
           <form
             className="mt-3 space-y-3"
@@ -257,7 +322,12 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
               event.preventDefault();
               if (!oneOff.url.trim()) return;
               startScan({
-                urls: [{ label: oneOff.label.trim() || oneOff.url.trim(), url: oneOff.url.trim() }],
+                urls: [
+                  {
+                    label: oneOff.label.trim() || oneOff.url.trim(),
+                    url: oneOff.url.trim(),
+                  },
+                ],
               });
               setOneOff({ label: "", url: "" });
             }}
@@ -268,7 +338,12 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
                 className={inputClass}
                 placeholder="Suspicious blog post"
                 value={oneOff.label}
-                onChange={(event) => setOneOff((current) => ({ ...current, label: event.target.value }))}
+                onChange={(event) =>
+                  setOneOff((current) => ({
+                    ...current,
+                    label: event.target.value,
+                  }))
+                }
               />
             </Field>
             <Field label="Public URL" htmlFor="oneoff-url">
@@ -277,10 +352,21 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
                 className={inputClass}
                 placeholder="https://example.com/gallery"
                 value={oneOff.url}
-                onChange={(event) => setOneOff((current) => ({ ...current, url: event.target.value }))}
+                onChange={(event) =>
+                  setOneOff((current) => ({
+                    ...current,
+                    url: event.target.value,
+                  }))
+                }
               />
             </Field>
-            <Button type="submit" variant="secondary" icon="radar" className="w-full" disabled={running || starting}>
+            <Button
+              type="submit"
+              variant="secondary"
+              icon="radar"
+              className="w-full"
+              disabled={running || starting}
+            >
               Scan this link
             </Button>
           </form>
@@ -288,13 +374,20 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
 
         <Card className="p-5">
           <h3 className="flex items-center gap-2 text-lg text-ink">
-            <Icon name="flask" className="size-4 text-brand" /> Test Match Pipeline
+            <Icon name="flask" className="size-4 text-brand" /> Test Match
+            Pipeline
           </h3>
           <p className="mt-1 text-sm text-ink-soft">
-            Runs the real pHash and facial engines against generated and sample images on this computer. Nothing is
-            downloaded or uploaded.
+            Runs the real pHash and facial engines against generated and sample
+            images on this computer. Nothing is downloaded or uploaded.
           </p>
-          <Button className="mt-3 w-full" variant="secondary" icon="flask" onClick={runSelfTest} disabled={testing}>
+          <Button
+            className="mt-3 w-full"
+            variant="secondary"
+            icon="flask"
+            onClick={runSelfTest}
+            disabled={testing}
+          >
             {testing ? (
               <span className="inline-flex items-center gap-2">
                 <Spinner className="size-3.5" /> Testing engines…
@@ -307,27 +400,46 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
           {testResult ? (
             <div className="mt-4 space-y-2">
               <div className="flex items-center justify-between">
-                <Badge tone={TEST_STATUS[testResult.overall]?.tone || "neutral"}>
-                  {testResult.overall === "pass" ? "All checks passed" : testResult.overall === "warn" ? "Passed with warnings" : "Check failed"}
+                <Badge
+                  tone={TEST_STATUS[testResult.overall]?.tone || "neutral"}
+                >
+                  {testResult.overall === "pass"
+                    ? "All checks passed"
+                    : testResult.overall === "warn"
+                      ? "Passed with warnings"
+                      : "Check failed"}
                 </Badge>
-                <span className="text-[11px] text-ink-faint">{testResult.duration_seconds}s</span>
+                <span className="text-[11px] text-ink-faint">
+                  {testResult.duration_seconds}s
+                </span>
               </div>
               <ul className="space-y-2">
                 {testResult.steps.map((step) => {
                   const meta = TEST_STATUS[step.status] || TEST_STATUS.warn;
                   return (
-                    <li key={step.key} className="rounded-xl border border-line bg-paper px-3 py-2">
+                    <li
+                      key={step.key}
+                      className="rounded-xl border border-line bg-paper px-3 py-2"
+                    >
                       <div className="flex items-start gap-2">
                         <span
                           className={`mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full ${
-                            meta.tone === "good" ? "bg-good-soft text-good" : meta.tone === "amber" ? "bg-amber-soft text-amber" : "bg-alert-soft text-alert"
+                            meta.tone === "good"
+                              ? "bg-good-soft text-good"
+                              : meta.tone === "amber"
+                                ? "bg-amber-soft text-amber"
+                                : "bg-alert-soft text-alert"
                           }`}
                         >
                           <Icon name={meta.icon} className="size-3" />
                         </span>
                         <div className="min-w-0">
-                          <p className="text-sm font-semibold text-ink">{step.name}</p>
-                          <p className="text-xs leading-snug text-ink-soft">{step.detail}</p>
+                          <p className="text-sm font-semibold text-ink">
+                            {step.name}
+                          </p>
+                          <p className="text-xs leading-snug text-ink-soft">
+                            {step.detail}
+                          </p>
                           {step.metrics && Object.keys(step.metrics).length ? (
                             <details className="mt-1">
                               <summary className="cursor-pointer text-[11px] font-semibold uppercase tracking-[0.1em] text-ink-faint">
@@ -358,13 +470,17 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
       <Card className="p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="flex items-center gap-2 text-lg text-ink">
-            <Icon name="radar" className="size-4 text-brand" /> Match sensitivity
+            <Icon name="radar" className="size-4 text-brand" /> Match
+            sensitivity
           </h3>
-          <span className="text-[11px] text-ink-faint">Saved automatically</span>
+          <span className="text-[11px] text-ink-faint">
+            Saved automatically
+          </span>
         </div>
         <p className="mt-1 max-w-2xl text-sm text-ink-soft">
-          Higher sensitivity finds more possible leaks but also more false alarms. The defaults are tuned for
-          family photos of children. Change them if the self-test hints at it.
+          Higher sensitivity finds more possible leaks but also more false
+          alarms. The defaults are tuned for family photos of children. Change
+          them if the self-test hints at it.
         </p>
 
         {settings ? (
@@ -377,7 +493,9 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
               step={0.01}
               display={`${Math.round(settings.face_similarity_threshold * 100)}%`}
               hint={`A found face must be at least ${Math.round(settings.face_similarity_threshold * 100)}% similar to a vault face. Lower = more matches, more false alarms.`}
-              onChange={(value) => updateSetting("face_similarity_threshold", Number(value))}
+              onChange={(value) =>
+                updateSetting("face_similarity_threshold", Number(value))
+              }
             />
             <Slider
               label="Edited-photo sensitivity"
@@ -387,14 +505,20 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
               step={1}
               display={`${settings.phash_hamming_threshold} / 64 bits`}
               hint="0 only catches identical files. 10 catches resized, re-compressed and mildly cropped copies (recommended)."
-              onChange={(value) => updateSetting("phash_hamming_threshold", Number(value))}
+              onChange={(value) =>
+                updateSetting("phash_hamming_threshold", Number(value))
+              }
             />
             <details className="md:col-span-2">
               <summary className="cursor-pointer text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
                 Advanced scan limits
               </summary>
               <div className="mt-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <Field label="Min image size (px)" htmlFor="min-size" hint="Skips icons and logos">
+                <Field
+                  label="Min image size (px)"
+                  htmlFor="min-size"
+                  hint="Skips icons and logos"
+                >
                   <input
                     id="min-size"
                     type="number"
@@ -402,10 +526,19 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
                     max={2000}
                     className={inputClass}
                     value={settings.min_image_dimension}
-                    onChange={(event) => updateSetting("min_image_dimension", Number(event.target.value))}
+                    onChange={(event) =>
+                      updateSetting(
+                        "min_image_dimension",
+                        Number(event.target.value),
+                      )
+                    }
                   />
                 </Field>
-                <Field label="Max images / page" htmlFor="max-images" hint="Keeps scans quick">
+                <Field
+                  label="Max images / page"
+                  htmlFor="max-images"
+                  hint="Keeps scans quick"
+                >
                   <input
                     id="max-images"
                     type="number"
@@ -413,10 +546,19 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
                     max={1000}
                     className={inputClass}
                     value={settings.max_images_per_page}
-                    onChange={(event) => updateSetting("max_images_per_page", Number(event.target.value))}
+                    onChange={(event) =>
+                      updateSetting(
+                        "max_images_per_page",
+                        Number(event.target.value),
+                      )
+                    }
                   />
                 </Field>
-                <Field label="Max face checks / page" htmlFor="max-faces" hint="CPU-heavy step">
+                <Field
+                  label="Max face checks / page"
+                  htmlFor="max-faces"
+                  hint="CPU-heavy step"
+                >
                   <input
                     id="max-faces"
                     type="number"
@@ -424,10 +566,19 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
                     max={1000}
                     className={inputClass}
                     value={settings.max_faces_per_page}
-                    onChange={(event) => updateSetting("max_faces_per_page", Number(event.target.value))}
+                    onChange={(event) =>
+                      updateSetting(
+                        "max_faces_per_page",
+                        Number(event.target.value),
+                      )
+                    }
                   />
                 </Field>
-                <Field label="Scroll steps" htmlFor="scroll-steps" hint="Triggers lazy-loaded photos">
+                <Field
+                  label="Scroll steps"
+                  htmlFor="scroll-steps"
+                  hint="Triggers lazy-loaded photos"
+                >
                   <input
                     id="scroll-steps"
                     type="number"
@@ -435,7 +586,9 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
                     max={60}
                     className={inputClass}
                     value={settings.scroll_steps}
-                    onChange={(event) => updateSetting("scroll_steps", Number(event.target.value))}
+                    onChange={(event) =>
+                      updateSetting("scroll_steps", Number(event.target.value))
+                    }
                   />
                 </Field>
               </div>
@@ -455,8 +608,12 @@ function Metric({ label, value, tone }) {
   const tones = { good: "text-good", amber: "text-amber", alert: "text-alert" };
   return (
     <div className="rounded-xl border border-line-soft bg-paper px-3 py-2">
-      <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-faint">{label}</p>
-      <p className={`text-lg font-semibold ${tones[tone] || "text-ink"}`}>{value}</p>
+      <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
+        {label}
+      </p>
+      <p className={`text-lg font-semibold ${tones[tone] || "text-ink"}`}>
+        {value}
+      </p>
     </div>
   );
 }
@@ -465,8 +622,12 @@ function Slider({ label, value, min, max, step, display, hint, onChange }) {
   return (
     <div>
       <div className="flex items-baseline justify-between gap-2">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-faint">{label}</p>
-        <span className="font-mono text-xs font-semibold text-brand">{display}</span>
+        <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
+          {label}
+        </p>
+        <span className="font-mono text-xs font-semibold text-brand">
+          {display}
+        </span>
       </div>
       <input
         type="range"

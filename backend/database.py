@@ -108,7 +108,8 @@ CREATE TABLE IF NOT EXISTS matches (
     bundle_rel TEXT,
     platform TEXT NOT NULL DEFAULT '',
     scan_url TEXT NOT NULL DEFAULT '',
-    capture_tier TEXT NOT NULL DEFAULT ''
+    capture_tier TEXT NOT NULL DEFAULT '',
+    found_phash TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS dismissed (
@@ -118,6 +119,22 @@ CREATE TABLE IF NOT EXISTS dismissed (
     found_phash TEXT NOT NULL,
     image_url TEXT NOT NULL,
     page_url TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sites (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    key TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    url TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'platform',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    builtin INTEGER NOT NULL DEFAULT 0,
+    last_checked_at TEXT,
+    last_status TEXT,
+    last_message TEXT NOT NULL DEFAULT '',
+    last_images INTEGER NOT NULL DEFAULT 0,
+    last_findings INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 
@@ -183,7 +200,26 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "allow_photo_upload_for_search": False,
     "discovery_max_pages": 40,
     "discovery_max_candidates": 400,
+    # Set once the default site catalogue has been written, so "Clear all"
+    # stays cleared instead of coming back on the next start.
+    "sites_seeded": False,
 }
+
+# The places KidGuard can look, in the order the parent sees them. `url` is the
+# public front page of the platform: without a profile link there is nothing
+# more specific to open, and the front page is where a public post surfaces.
+DEFAULT_SITES: tuple[tuple[str, str, str, str], ...] = (
+    ("instagram", "Instagram", "https://www.instagram.com/explore/", "platform"),
+    ("tiktok", "TikTok", "https://www.tiktok.com/explore", "platform"),
+    ("facebook", "Facebook", "https://www.facebook.com/watch/", "platform"),
+    ("pinterest", "Pinterest", "https://www.pinterest.com/ideas/", "platform"),
+    ("meta", "Meta", "https://www.threads.net/", "platform"),
+    ("whatsapp", "WhatsApp", "https://www.whatsapp.com/", "platform"),
+    ("reddit", "Reddit", "https://www.reddit.com/r/popular/", "platform"),
+    ("twitter", "X / Twitter", "https://x.com/explore", "platform"),
+    ("youtube", "YouTube", "https://www.youtube.com/", "platform"),
+    ("internet", "Internet", "", "internet"),
+)
 
 MATCH_STATUSES = ("pending", "verified", "false_positive")
 
@@ -219,6 +255,25 @@ def init_db() -> None:
                 "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING",
                 (key, json.dumps(value)),
             )
+        _seed_sites(conn)
+
+
+def _seed_sites(conn: sqlite3.Connection) -> None:
+    row = conn.execute(
+        "SELECT value FROM settings WHERE key = 'sites_seeded'"
+    ).fetchone()
+    if row and json.loads(row["value"]):
+        return
+    now = utcnow()
+    for key, name, url, kind in DEFAULT_SITES:
+        conn.execute(
+            "INSERT INTO sites (key, name, url, kind, enabled, builtin, created_at)"
+            " VALUES (?, ?, ?, ?, 1, 1, ?) ON CONFLICT(key) DO NOTHING",
+            (key, name, url, kind, now),
+        )
+    conn.execute(
+        "UPDATE settings SET value = ? WHERE key = 'sites_seeded'", (json.dumps(True),)
+    )
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -233,6 +288,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
             ("visual_similarity", "REAL"),
             ("discovered_via", "TEXT NOT NULL DEFAULT ''"),
             ("reference_rel", "TEXT"),
+            ("found_phash", "TEXT NOT NULL DEFAULT ''"),
         ),
     }
     for table, columns in additions.items():
@@ -286,21 +342,22 @@ def _migrate_match_photos_nullable(conn: sqlite3.Connection) -> None:
             scan_url TEXT NOT NULL DEFAULT '',
             capture_tier TEXT NOT NULL DEFAULT '',
             visual_similarity REAL,
-            discovered_via TEXT NOT NULL DEFAULT ''
+            discovered_via TEXT NOT NULL DEFAULT '',
+            found_phash TEXT NOT NULL DEFAULT ''
         );
         INSERT INTO matches_rebuilt (
             id, scan_id, vault_photo_id, watchlist_id, watchlist_label, account_name,
             page_title, page_url, domain, image_url, match_type, confidence,
             phash_distance, face_similarity, reason, screenshot_rel, image_rel,
             status, discovered_at, reviewed_at, evidence_dir, bundle_rel, platform,
-            scan_url, capture_tier, visual_similarity, discovered_via
+            scan_url, capture_tier, visual_similarity, discovered_via, found_phash
         )
         SELECT
             id, scan_id, vault_photo_id, watchlist_id, watchlist_label, account_name,
             page_title, page_url, domain, image_url, match_type, confidence,
             phash_distance, face_similarity, reason, screenshot_rel, image_rel,
             status, discovered_at, reviewed_at, evidence_dir, bundle_rel, platform,
-            scan_url, capture_tier, visual_similarity, discovered_via
+            scan_url, capture_tier, visual_similarity, discovered_via, found_phash
         FROM matches;
         DROP TABLE matches;
         ALTER TABLE matches_rebuilt RENAME TO matches;
@@ -689,6 +746,109 @@ def delete_watchlist_entry(entry_id: int) -> bool:
 
 
 # --------------------------------------------------------------------------- #
+# Site catalogue (the list of places KidGuard can check)
+# --------------------------------------------------------------------------- #
+SITE_FIELDS = (
+    "name",
+    "url",
+    "kind",
+    "enabled",
+    "builtin",
+    "last_checked_at",
+    "last_status",
+    "last_message",
+    "last_images",
+    "last_findings",
+)
+
+
+def list_sites() -> list[dict[str, Any]]:
+    with connect() as conn:
+        rows = conn.execute("SELECT * FROM sites ORDER BY id").fetchall()
+    return [_row(row) or {} for row in rows]
+
+
+def get_site(site_id: int) -> dict[str, Any] | None:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM sites WHERE id = ?", (site_id,)).fetchone()
+    return _row(row)
+
+
+def get_site_by_key(key: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM sites WHERE key = ?", (key,)).fetchone()
+    return _row(row)
+
+
+def add_site(
+    *,
+    key: str,
+    name: str,
+    url: str = "",
+    kind: str = "site",
+    enabled: int = 1,
+    builtin: int = 0,
+) -> dict[str, Any]:
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO sites (key, name, url, kind, enabled, builtin, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET name = excluded.name,"
+            " url = excluded.url, enabled = excluded.enabled",
+            (key, name, url, kind, int(enabled), int(builtin), utcnow()),
+        )
+        row = conn.execute("SELECT * FROM sites WHERE key = ?", (key,)).fetchone()
+    return _row(row) or {}
+
+
+def update_site(site_id: int, **fields: Any) -> dict[str, Any] | None:
+    unknown = set(fields) - set(SITE_FIELDS)
+    if unknown:
+        raise ValueError(f"Unknown site field(s): {', '.join(sorted(unknown))}")
+    if not fields:
+        return get_site(site_id)
+    assignments = ", ".join(f"{name} = ?" for name in fields)
+    values = [*list(fields.values()), site_id]
+    with connect() as conn:
+        conn.execute(
+            f"UPDATE sites SET {assignments} WHERE id = ?",  # noqa: S608 - allow-listed
+            values,
+        )
+    return get_site(site_id)
+
+
+def set_all_sites_enabled(enabled: bool) -> int:
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE sites SET enabled = ? WHERE builtin = 1 OR kind != 'internet'",
+            (1 if enabled else 0,),
+        )
+        return cur.rowcount or 0
+
+
+def delete_custom_sites() -> int:
+    """Remove everything the parent brought, keeping the built-in roster."""
+    with connect() as conn:
+        cur = conn.execute("DELETE FROM sites WHERE builtin = 0")
+        return cur.rowcount or 0
+
+
+def delete_site(site_id: int) -> bool:
+    with connect() as conn:
+        cur = conn.execute("DELETE FROM sites WHERE id = ?", (site_id,))
+        return cur.rowcount > 0
+
+
+def restore_default_sites() -> int:
+    """Put the built-in roster back, switched on, after a clear-all."""
+    restored = 0
+    for key, name, url, kind in DEFAULT_SITES:
+        add_site(key=key, name=name, url=url, kind=kind, enabled=1, builtin=1)
+        restored += 1
+    return restored
+
+
+# --------------------------------------------------------------------------- #
 # Scans
 # --------------------------------------------------------------------------- #
 def create_scan(watchlist_count: int) -> int:
@@ -791,6 +951,7 @@ def add_match(**fields: Any) -> dict[str, Any]:
         "visual_similarity",
         "discovered_via",
         "reference_rel",
+        "found_phash",
     }
     payload = {key: fields.get(key) for key in columns}
     for key in (
@@ -803,6 +964,7 @@ def add_match(**fields: Any) -> dict[str, Any]:
         "scan_url",
         "capture_tier",
         "discovered_via",
+        "found_phash",
     ):
         payload[key] = payload[key] or ""
     payload["match_type"] = payload["match_type"] or "unknown"
@@ -853,8 +1015,19 @@ def normalize_media_url(url: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
 
 
+def _same_author(row: dict[str, Any], account_name: str | None) -> bool:
+    if account_name is None:
+        return True
+    want = " ".join((account_name or "").split()).lower()
+    have = " ".join((row["account_name"] or "").split()).lower()
+    return want == have
+
+
 def find_match_by_image(
-    vault_photo_id: int, image_url: str, page_url: str
+    vault_photo_id: int,
+    image_url: str,
+    page_url: str,
+    account_name: str | None = None,
 ) -> dict[str, Any] | None:
     """Used to avoid stacking duplicate rows every time a page is re-scanned."""
     target = normalize_media_url(image_url)
@@ -865,18 +1038,25 @@ def find_match_by_image(
             (vault_photo_id, page_url),
         ).fetchall()
     for row in rows:
-        if normalize_media_url(row["image_url"]) == target:
-            return _row(row)
+        row = _row(row) or {}
+        if normalize_media_url(row["image_url"]) != target:
+            continue
+        if not _same_author(row, account_name):
+            continue
+        return row
     return None
 
 
 def find_match_by_site(
-    image_url: str, page_url: str, exclude_photo_id: int | None = None
+    image_url: str,
+    page_url: str,
+    exclude_photo_id: int | None = None,
+    account_name: str | None = None,
 ) -> dict[str, Any] | None:
     """Duplicate check that does not depend on which upload found it.
 
     Quick scans delete their uploads, so the same leak re-found next session
-    arrives with a fresh photo id; the URL pair is what actually identifies it.
+    arrives with a fresh photo id; the link plus the author is the identity.
     """
     target = normalize_media_url(image_url)
     with connect() as conn:
@@ -884,10 +1064,14 @@ def find_match_by_site(
             "SELECT * FROM matches WHERE page_url = ? ORDER BY id", (page_url,)
         ).fetchall()
     for row in rows:
+        row = _row(row) or {}
         if exclude_photo_id is not None and row["vault_photo_id"] == exclude_photo_id:
             continue
-        if normalize_media_url(row["image_url"]) == target:
-            return _row(row)
+        if normalize_media_url(row["image_url"]) != target:
+            continue
+        if not _same_author(row, account_name):
+            continue
+        return row
     return None
 
 

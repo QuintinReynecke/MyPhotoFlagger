@@ -19,6 +19,8 @@ def isolated_data(tmp_path, monkeypatch):
     monkeypatch.delenv("KIDGUARD_DB_PATH", raising=False)
     paths.ensure_dirs()
     database.init_db()
+    # The default roster points at real platforms; a test must never open them.
+    database.set_all_sites_enabled(False)
     return data_dir
 
 
@@ -44,3 +46,11 @@ def client():
 
     with TestClient(main.app) as test_client:
         yield test_client
+
+
+@pytest.fixture
+def roster():
+    """Switch the default site catalogue back on for one test."""
+    rows = database.restore_default_sites()
+    yield rows
+    database.set_all_sites_enabled(False)

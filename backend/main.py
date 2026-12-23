@@ -26,6 +26,7 @@ import probe as probe_module
 import scanner as scanner_module
 import self_test
 import session as session_module
+import sources
 import vision_engine
 from fastapi import Body, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -315,6 +316,19 @@ class WatchlistPatch(BaseModel):
     label: str | None = Field(default=None, max_length=120)
     url: str | None = Field(default=None, max_length=2048)
     active: bool | None = None
+
+
+class SiteIn(BaseModel):
+    name: str = Field(default="", max_length=120)
+    url: str = Field(min_length=4, max_length=2048)
+
+
+class SitePatch(BaseModel):
+    enabled: bool
+
+
+class SiteSelection(BaseModel):
+    enabled: bool
 
 
 class FolderImport(BaseModel):
@@ -821,6 +835,74 @@ def remove_watchlist(entry_id: int) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- #
+# Site catalogue (Settings: the places KidGuard can check)
+# --------------------------------------------------------------------------- #
+@app.get("/api/sites")
+def get_sites() -> dict[str, Any]:
+    sites = sources.list_sites()
+    return {
+        "sites": sites,
+        "selected": sum(1 for site in sites if site["enabled"]),
+        "consent": bool(
+            database.get_settings().get("allow_photo_upload_for_search", False)
+        ),
+    }
+
+
+@app.post("/api/sites")
+def create_site(payload: SiteIn) -> dict[str, Any]:
+    try:
+        result = sources.add_site(payload.name, payload.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {**result, "sites": sources.list_sites()}
+
+
+@app.patch("/api/sites/{site_id}")
+def patch_site(site_id: int, payload: SitePatch) -> dict[str, Any]:
+    if not sources.set_enabled(site_id, payload.enabled):
+        raise HTTPException(status_code=404, detail="That site is not in the list.")
+    return {"sites": sources.list_sites()}
+
+
+@app.delete("/api/sites/{site_id}")
+def remove_site(site_id: int) -> dict[str, Any]:
+    row = database.get_site(site_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="That site is not in the list.")
+    if row.get("builtin"):
+        database.update_site(site_id, enabled=0)
+    else:
+        database.delete_site(site_id)
+    return {"deleted": True, "sites": sources.list_sites()}
+
+
+@app.post("/api/sites/select-all")
+def select_all_sites(payload: SiteSelection) -> dict[str, Any]:
+    changed = sources.select_all(payload.enabled)
+    return {"changed": changed, "sites": sources.list_sites()}
+
+
+@app.post("/api/sites/clear-all")
+def clear_all_sites() -> dict[str, Any]:
+    """Start from scratch: everything the parent added goes, the rest switches off."""
+    result = sources.clear_all()
+    return {
+        **result,
+        "sites": sources.list_sites(),
+        "saved_sites": len(
+            [entry for entry in database.list_watchlist() if entry["active"]]
+        ),
+    }
+
+
+@app.post("/api/sites/restore-defaults")
+def restore_sites() -> dict[str, Any]:
+    restored = sources.restore_defaults()
+    return {"restored": restored, "sites": sources.list_sites()}
+
+
+# --------------------------------------------------------------------------- #
 # Scanning
 # --------------------------------------------------------------------------- #
 @app.post("/api/scans/run")
@@ -855,11 +937,19 @@ def run_scan(payload: ScanRequest | None = Body(default=None)) -> dict[str, Any]
             status_code=400,
             detail="Add a watchlist URL (or paste one) before starting a scan.",
         )
+    if not entries:
+        # No explicit choice: scan everything the roster has switched on.
+        entries = sources.roster_entries()
+    cleared = session_module.clear_earlier_findings()
     try:
         scan_id = scan_manager.start(entries)
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return {"scan_id": scan_id, "status": scan_manager.snapshot()}
+    return {
+        "scan_id": scan_id,
+        "cleared": cleared,
+        "status": scan_manager.snapshot(),
+    }
 
 
 @app.post("/api/scans/stop")
@@ -975,6 +1065,14 @@ def quick_scan(payload: QuickScanOptions | None = None) -> dict[str, Any]:
 def quick_stop() -> dict[str, Any]:
     stopped = session_module.stop_quick_scan()
     return {"stopped": stopped, **session_module.state()}
+
+
+@app.post("/api/quick/finish")
+def quick_finish() -> dict[str, Any]:
+    try:
+        return session_module.finish()
+    except session_module.QuickScanError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 # --------------------------------------------------------------------------- #
@@ -1096,7 +1194,9 @@ def export_matches_bulk(payload: BulkExport) -> FileResponse:
 
 
 def _found_phash(match: dict[str, Any]) -> str:
-    """Recompute the hash of the stored found image (used for dismissals)."""
+    """Hash of the found image, as stored, else recomputed (used for dismissals)."""
+    if match.get("found_phash"):
+        return match["found_phash"]
     path = paths.from_rel(match.get("image_rel"))
     if path and path.exists():
         try:

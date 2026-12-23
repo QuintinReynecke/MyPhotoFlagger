@@ -98,8 +98,8 @@ roughly 1.5 GB of disk space; every later start takes a couple of seconds.
 
 **Step 4 — add a photo and let it look**
 
-1. Drag a photo of your child onto the front page. It is used for this one search and deleted
-   straight afterwards.
+1. Drag a photo of your child onto the front page. It stays on this computer while you compare
+   what was found, and is deleted the moment you press **Finish session**.
 2. Press **Scan the internet**. The first time, answer the one-time question about showing the
    photo to the image search engines (or say no to only re-check sites you saved yourself).
 3. Read **What was found**: who posted it, where, the side-by-side comparison, and the confidence
@@ -119,19 +119,30 @@ Add a photo  →  Scan the internet  →  What was found
 ```
 
 1. **Add a photo of your child.** Drag one in or pick it from disk. It is written to a temporary
-   session folder, never to the vault, and it is deleted the moment the search ends — the page
-   tells you when that has happened. Nothing is kept but the evidence for what was found.
+   session folder, never to the vault, and it stays there while you check the findings — you need
+   your own picture next to the suspect one. Press **Finish session** when you are done and it is
+   deleted; nothing is kept but the evidence for what was found.
 2. **Press *Scan the internet*.** That is the only button you need. KidGuard asks the image search
    engines where the photo appears (Google Lens and Yandex), opens what they return, adds the sites
    you saved under *More options → Saved sites*, and compares every picture it finds with yours —
    on this computer, with the local matcher.
+   Each new search starts from a blank list: the previous search's *pending* findings are cleared
+   so its results never clutter the new ones, and verified leaks and false positives are kept
+   because you already made a decision on those.
 3. **Read *What was found*.** Each finding shows who posted it, where, a side-by-side comparison
-   and a confidence score. Mark it *verified leak*, *false positive*, or leave it pending.
+   and a confidence score. Mark it *verified leak*, *false positive*, or leave it pending. The
+   counter row above the list has a **Show the sites** button: it opens the full list of every site
+   the scan opened, ticked off one by one, with how many photos it held, how many findings it
+   produced, and whether it blocked the scan. Nothing is hidden behind a summary count.
 
 The first time you press the button, KidGuard asks one question: may it show the photo to the image
 search engines? They can only answer if they have the picture. Say no and KidGuard still checks the
 sites you saved yourself, and says so instead of pretending it searched the whole internet. You can
 change the answer later under *More options → Watchlist scan*.
+
+The same picture reachable at two different links is two findings — each link is a place the photo
+can be reported. The exact same link on the same page from the same author is stored once, however
+often the page repeats it or however many times you re-scan.
 
 Findings are unaffected by the deletion of your upload: each one keeps its own copy of the reference
 photo, the found image and the full-page screenshot in `data/evidence/`. That copy is the proof and
@@ -299,6 +310,10 @@ scanned image ─┬─ pHash, best of its own rotations (≤ threshold → exac
 7. **Deduplication** — re-scanning the same page does not create duplicate rows for the same
    photo + image URL; dismissed findings are skipped entirely. The same image on a *different*
    page is kept as a separate finding, because where it appears matters.
+8. **A new scan starts clean** — the previous search's pending findings are deleted, with their
+   evidence copies, so the list only shows what the current search found. Verified leaks (their
+   evidence is locked) and false positives (your ignore list) survive, and the report tells you how
+   many rows it cleared.
 
 Every image that does **not** match is deleted immediately from the temporary scan cache; only
 findings keep a copy, plus one screenshot per matched page.
@@ -438,11 +453,12 @@ about 40 seconds and need `playwright install chromium` to have been run once.
 | `GET` | `/api/discover/status` | Live stage, per-engine results and log for the automatic search. |
 | `POST` | `/api/discover/stop` | Stop after the current page. |
 | `GET` | `/api/quick` | Front-page state: session uploads, consent flag, engine list, live search snapshot. |
-| `POST` | `/api/quick/photos` | Multipart photo upload used for one search, never saved to the vault. |
+| `POST` | `/api/quick/photos` | Multipart photo upload used for the session, never saved to the vault. |
 | `DELETE` | `/api/quick/photos` | Delete the session uploads now (findings keep their own copies). |
 | `POST` | `/api/quick/consent` | `{"allow": true\|false}` — may KidGuard show the photo to the image search engines. |
-| `POST` | `/api/quick/scan` | The one-button search; uploads are deleted when it finishes. |
+| `POST` | `/api/quick/scan` | The one-button search; the upload is kept so it can be compared. |
 | `POST` | `/api/quick/stop` | Stop the running search. |
+| `POST` | `/api/quick/finish` | End the session: delete the uploads, clear the report (409 while a search runs). |
 | `GET` | `/api/matches?status=…` | Findings (`all`, `pending`, `verified`, `false_positive`). |
 | `GET` / `PATCH` / `DELETE` | `/api/matches/{id}` | Read, review (`{"status": …}`) or delete a finding. |
 | `GET` | `/api/matches/{id}/evidence?kind=reference\|matched\|screenshot\|bundle` | Evidence files; `bundle` requires `verified` (409 otherwise). |
@@ -471,7 +487,7 @@ kidguard-local/
 │   ├── database.py         # SQLite schema + CRUD
 │   ├── vision_engine.py    # pHash, InsightFace embeddings, matching rules
 │   ├── discovery.py        # Find online: reverse-image + expansion engines, background job
-│   ├── session.py          # One-button flow: uploads that are deleted after the search
+│   ├── session.py          # One-button flow: uploads kept until the parent finishes the session
 │   ├── scanner.py          # Playwright scanner, image fetch, evidence capture
 │   ├── platforms.py        # Per-platform scan plans (Facebook/Instagram/TikTok/…)
 │   ├── browser.py          # Browser launch, session handling, network filters

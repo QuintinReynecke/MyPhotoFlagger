@@ -88,6 +88,24 @@ def _index_html() -> str:
 """
 
 
+def _duplicates_html() -> str:
+    return """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Sports day album</title>
+  <meta property="og:site_name" content="Little Sprouts Daycare">
+</head>
+<body>
+  <h1>Little Sprouts Daycare</h1>
+  <img src="photos/leak_edited.jpg" width="400" height="500" alt="sports day">
+  <div style="width:500px;height:600px;background-image:url('photos/leak_edited.jpg');background-size:cover"></div>
+  <img src="photos/lazy.jpg" width="300" height="380" alt="same photo, second link">
+</body>
+</html>
+"""
+
+
 def _login_wall_html() -> str:
     return """<!doctype html>
 <html><head><title>Profile - Example Social</title></head>
@@ -105,6 +123,7 @@ def site(tmp_path, face_a, face_b):
     root.mkdir()
     _build_site(root, face_a, face_b)
     (root / "index.html").write_text(_index_html(), encoding="utf-8")
+    (root / "duplicates.html").write_text(_duplicates_html(), encoding="utf-8")
     (root / "login_wall.html").write_text(_login_wall_html(), encoding="utf-8")
 
     handler = functools.partial(_QuietHandler, directory=str(root))
@@ -224,6 +243,17 @@ def test_unreachable_url_is_recorded_as_error(tmp_path, vaulted_child):
     assert runner.outcome.matches_found == 0
 
 
+def test_http_error_is_recorded_as_error(site, vaulted_child):
+    """A page answering 404 is a failed scan, not a crash in the scan loop."""
+    entry = database.add_watchlist_entry("Gone page", f"{site}/gone.html")
+    runner = _scan(entry)
+
+    stored = database.get_watchlist_entry(entry["id"])
+    assert stored["last_scan_status"] == "error"
+    assert "404" in stored["last_scan_message"]
+    assert runner.outcome.matches_found == 0
+
+
 def test_repeated_scan_does_not_duplicate_findings(site, vaulted_child):
     entry = database.add_watchlist_entry("Repeatable blog", f"{site}/index.html")
     first = _scan(entry)
@@ -238,6 +268,44 @@ def test_repeated_scan_does_not_duplicate_findings(site, vaulted_child):
     third = _scan(other_entry)
     assert third.outcome.matches_found >= 1
     assert len(database.list_matches(status="all")) > rows_after_first
+
+
+def test_one_finding_per_link_even_when_the_page_repeats_the_image(site, vaulted_child):
+    """Same link twice is a duplicate; the same photo behind another link is not."""
+    entry = database.add_watchlist_entry("Album page", f"{site}/duplicates.html")
+    runner = _scan(entry)
+
+    found = database.list_matches(status="all")
+    links = [match["image_url"] for match in found]
+    assert len(links) == len(set(links)) == 2, links
+    assert any(link.endswith("/photos/leak_edited.jpg") for link in links)
+    assert any(link.endswith("/photos/lazy.jpg") for link in links)
+    assert runner.outcome.matches_found == 2
+
+
+def test_scan_reports_each_site_as_it_finishes(site, vaulted_child):
+    """The UI shows a checklist, so every source reports what it yielded."""
+    entry = database.add_watchlist_entry("Local Daycare Blog", f"{site}/index.html")
+    seen: list[dict] = []
+    settings = database.get_settings()
+    settings.update({"page_delay_min": 0, "page_delay_max": 0, "scroll_steps": 0})
+    runner = scanner.Scanner(
+        settings=settings,
+        vault_index=database.vault_index(),
+        scan_id=database.create_scan(1),
+        log=lambda level, message: None,
+        on_source=seen.append,
+        stop_event=threading.Event(),
+    )
+    runner.run([entry])
+
+    assert len(seen) == 1
+    source = seen[0]
+    assert source["url"] == f"{site}/index.html"
+    assert source["label"] == "Local Daycare Blog"
+    assert source["status"] == "ok"
+    assert source["images"] >= 4
+    assert source["matches"] >= 3
 
 
 def test_false_positive_is_ignored_on_the_next_scan(site, vaulted_child):

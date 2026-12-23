@@ -1,4 +1,5 @@
-"""The one-button promise: upload, search, and the upload is gone afterwards."""
+"""The one-button promise: upload, search, compare, and the upload goes when
+the parent finishes the session."""
 
 from __future__ import annotations
 
@@ -43,8 +44,8 @@ def _wait(manager, timeout: float = 120) -> None:
     assert not manager.is_running(), "the search did not finish in time"
 
 
-def test_upload_is_used_then_deleted(client, face_a, tmp_path):
-    """Uploaded photo is matched, then both the row and the file disappear."""
+def test_upload_is_used_then_deleted_when_the_session_ends(client, face_a, tmp_path):
+    """The upload outlives the search so it can be compared, then it goes."""
     import discovery
 
     photos = session.uploads()
@@ -75,16 +76,25 @@ def test_upload_is_used_then_deleted(client, face_a, tmp_path):
 
     snapshot = discovery.discovery_manager.snapshot()
     assert snapshot["matches_found"] == 1, snapshot.get("log")
-    assert snapshot.get("uploads_deleted") is True
+    assert find_in_log(snapshot["log"], "Kept the 1 photo you uploaded")
 
-    matches = database.list_matches()
-    assert len(matches) == 1
-    finding = matches[0]
-    assert finding["vault_photo_id"] is None, "the upload should be forgotten"
+    # Still on disk after the search: the parent needs it for the side-by-side look.
+    assert [item["id"] for item in session.uploads()] == [photo["id"]]
+    assert paths.from_rel(photo["rel_path"]).exists()
+
+    finding = database.list_matches()[0]
+    assert finding["vault_photo_id"] == photo["id"]
+
+    finished = client.post("/api/quick/finish")
+    assert finished.status_code == 200, finished.text
+    assert finished.json()["deleted_uploads"] == 1
+    assert finished.json()["photos"] == []
+    assert finished.json()["scan"]["state"] == "idle"
+
     assert session.uploads() == []
     assert not paths.from_rel(photo["rel_path"]).exists()
+    assert database.get_match(finding["id"])["vault_photo_id"] is None
     assert paths.from_rel(finding["reference_rel"]).exists(), "proof must survive"
-    assert find_in_log(snapshot["log"], "Deleted the 1 photo you uploaded")
 
 
 def find_in_log(log: list[dict], needle: str) -> bool:
@@ -92,7 +102,7 @@ def find_in_log(log: list[dict], needle: str) -> bool:
 
 
 def test_deleted_upload_leaves_readable_evidence(client, face_a, tmp_path):
-    """After the purge the parent can still open the side-by-side proof."""
+    """After finishing the session the parent can still open the side-by-side proof."""
     import discovery
 
     with face_a.open("rb") as handle:
@@ -111,6 +121,7 @@ def test_deleted_upload_leaves_readable_evidence(client, face_a, tmp_path):
         server.server_close()
         thread.join(timeout=5)
 
+    assert client.post("/api/quick/finish").status_code == 200
     finding = database.list_matches()[0]
     reference = client.get(f"/api/matches/{finding['id']}/evidence?kind=reference")
     assert reference.status_code == 200
@@ -131,6 +142,74 @@ def test_deleted_upload_leaves_readable_evidence(client, face_a, tmp_path):
     with zipfile.ZipFile(io.BytesIO(bundle.content)) as archive:
         names = set(archive.namelist())
     assert {"reference_photo.jpg", "matched_image.jpg", "metadata.json"} <= names
+
+
+def _record_finding(status: str = "pending", image: str = "a.jpg") -> dict:
+    return database.add_match(
+        vault_photo_id=None,
+        page_url="https://blog.example.org/post",
+        image_url=f"https://blog.example.org/{image}",
+        match_type="exact",
+        confidence=99.0,
+        discovered_at=database.utcnow(),
+        status=status,
+    )
+
+
+def test_a_new_search_clears_the_previous_pending_findings():
+    """Yesterday's unreviewed rows must not clutter today's list."""
+    pending = [_record_finding(image=f"p{index}.jpg") for index in range(3)]
+    verified = _record_finding(status="verified")
+    dismissed = _record_finding(status="false_positive")
+
+    removed = session.clear_earlier_findings()
+
+    assert removed == 3
+    left = {match["id"] for match in database.list_matches(status="all")}
+    assert left == {verified["id"], dismissed["id"]}
+    assert not left & {match["id"] for match in pending}
+
+
+def test_clearing_leaves_no_orphan_evidence_files():
+    match = _record_finding()
+    copied = paths.pending_evidence_dir() / "match_copy.jpg"
+    copied.write_bytes(b"proof")
+    database.update_match(match["id"], image_rel=paths.to_rel(copied))
+
+    session.clear_earlier_findings()
+
+    assert database.get_match(match["id"]) is None
+    assert not copied.exists()
+
+
+def test_a_second_search_reports_what_it_cleared(client, face_a, tmp_path):
+    """The parent is told the old list went, not left guessing where it went."""
+    import discovery
+
+    with face_a.open("rb") as handle:
+        client.post(
+            "/api/quick/photos", files={"files": ("child.jpg", handle, "image/jpeg")}
+        )
+    sites, base = _serve_album(tmp_path, face_a)
+    database.add_watchlist_entry("Sports club", base + "/")
+    try:
+        database.update_settings({"page_delay_min": 0, "page_delay_max": 0})
+        session.start_quick_scan(["expand"])
+        _wait(discovery.discovery_manager)
+        first = database.list_matches(status="pending")
+        assert first, "the first search should have found something"
+
+        session.start_quick_scan(["expand"])
+        _wait(discovery.discovery_manager)
+    finally:
+        server, thread = sites
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    assert discovery.discovery_manager.snapshot()["cleared"] == len(first)
+    remaining = database.list_matches(status="all")
+    assert not {match["id"] for match in remaining} & {match["id"] for match in first}
 
 
 def test_quick_scan_needs_a_photo(client):
