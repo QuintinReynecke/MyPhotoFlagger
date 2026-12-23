@@ -17,6 +17,7 @@ import {
 function CapturePanel({ onFound }) {
   const toast = useToast();
   const [status, setStatus] = useState(null);
+  const [statusError, setStatusError] = useState("");
   const [busy, setBusy] = useState(false);
   const [label, setLabel] = useState("");
   const [platform, setPlatform] = useState("");
@@ -26,8 +27,18 @@ function CapturePanel({ onFound }) {
   useEffect(() => {
     api
       .get("/api/ingest")
-      .then(setStatus)
-      .catch(() => setStatus(null));
+      .then((body) => {
+        setStatus(body);
+        setStatusError("");
+      })
+      .catch((error) => {
+        setStatus(null);
+        setStatusError(
+          error?.status === 403
+            ? "Open KidGuard on the computer that runs it (127.0.0.1). The token is never shown to a browser on another machine."
+            : "KidGuard could not read its local capture settings."
+        );
+      });
   }, []);
 
   const copyToken = async () => {
@@ -92,12 +103,21 @@ function CapturePanel({ onFound }) {
           </p>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <code className="min-w-0 flex-1 truncate rounded-lg border border-line bg-white px-3 py-2 font-mono text-xs text-ink">
-              {status?.token || "loading…"}
+              {status?.token || (statusError ? "not available here" : "loading…")}
             </code>
-            <Button size="sm" variant="secondary" icon="lock" onClick={copyToken}>
+            <Button
+              size="sm"
+              variant="secondary"
+              icon="lock"
+              onClick={copyToken}
+              disabled={!status?.token}
+            >
               Copy
             </Button>
           </div>
+          {statusError ? (
+            <p className="mt-2 text-[11px] text-amber">{statusError}</p>
+          ) : null}
           <p className="mt-2 text-[11px] text-ink-faint">
             Kept in {status?.token_path || "data/ingest_token"} on this computer.
             It only authorises captures from this machine.
