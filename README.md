@@ -326,8 +326,15 @@ scanned image ─┬─ pHash, best of its own rotations (≤ threshold → exac
    the UI as *Identical photo* or *Edited copy*.
 2. **Facial matching** — InsightFace `buffalo_s` runs on CPU (`CPUExecutionProvider`), detects
    faces in vault photos and in scanned images, and compares 512-d embeddings by cosine
-   similarity. Threshold defaults to `0.55` (adjustable 0.45–0.75). This is what finds a photo of
-   your child that you have never seen.
+   similarity. Threshold defaults to `0.45` (adjustable 0.45–0.75). This is what finds a photo of
+   your child that you have never seen: a different day, different clothes, a different photograph
+   altogether. It is not a search for copies of the file you uploaded.
+
+   Measured on this engine's bundled public-domain pair (two *different* photographs of the same
+   person, 1860 and 1863): same person scores **0.52**, different people score **0.08** and
+   **0.02**. That is the whole reason the default sits at `0.45` — at `0.55` the same person in a
+   second photograph was being missed. Raise it if lookalikes clutter the list; the confidence % on
+   each finding tells you how close the call was.
 3. **Hash-coincidence guard** — if the pHash says "identical" but both photos contain faces that
    clearly *do not* match (e.g. a stock template with a different child), the finding is rejected
    and logged. This is what keeps layout look-alikes from flooding the list.
@@ -438,11 +445,11 @@ Stored in the local database and edited in the Scan tab:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `face_similarity_threshold` | `0.55` | Cosine similarity needed for a facial match (0.45–0.75). Lower = more matches, more false alarms. |
+| `face_similarity_threshold` | `0.45` | Cosine similarity needed for a facial match (0.45–0.75). Lower = finds harder photos of the same child, more lookalikes to dismiss. |
 | `phash_hamming_threshold` | `10` | Max Hamming distance for a hash match (0–20). `0` = identical files only. |
 | `min_image_dimension` | `150` | Ignore images smaller than this (icons, logos, avatars). |
 | `max_images_per_page` | `120` | Cap per page to keep scans quick. |
-| `max_faces_per_page` | `60` | Cap on the CPU-heavy face step per page. |
+| `max_faces_per_page` | `400` | Cap on the CPU-heavy face step per page. Photos after the cap on that page are compared by hash only, and the scan log says so. |
 | `scroll_steps` | `8` | Controlled scrolls to trigger lazy-loaded images. |
 | `page_delay_min` / `page_delay_max` | `1.0` / `2.0` | Polite random delay between pages (seconds). |
 | `use_own_session` | `false` | Reuse your local browser session / linked cookies when scanning. |

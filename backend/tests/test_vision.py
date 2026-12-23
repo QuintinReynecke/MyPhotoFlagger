@@ -2,6 +2,7 @@
 
 import pathlib
 
+import database
 import numpy as np
 import pytest
 import vision_engine
@@ -402,3 +403,89 @@ def test_visual_lead_confidence_is_the_threshold_score_it_passed():
     assert similarity >= 0.8
     assert decision["confidence"] == pytest.approx(min(95.0, similarity * 100), abs=0.1)
     assert decision["confidence"] <= vision_engine.LEAD_CONFIDENCE_CAP
+
+
+SAMPLE_DATA = pathlib.Path(__file__).resolve().parents[1] / "sample_data"
+
+
+def test_a_different_photograph_of_same_person_is_flagged_by_face():
+    """The point of the vault photo: find that face in other pictures, not copies."""
+    if not _face_ready():
+        pytest.skip("InsightFace is not installed")
+
+    reference = SAMPLE_DATA / "portrait_a.jpg"
+    second = vision_engine.analyze_image(SAMPLE_DATA / "portrait_a2.jpg", max_faces=1)
+    original = vision_engine.analyze_image(reference, max_faces=1)
+
+    distance = vision_engine.hamming_distance(original.phash, second.phash)
+    assert distance > 10, "fixture must be a different photograph, not a copy"
+
+    settings = database.get_settings()
+    result = vision_engine.match_analysis(second, _reference_index(reference), settings)
+
+    assert result is not None, "a different photo of the same person must be found"
+    assert result["match_type"] == "facial"
+    assert result["face_similarity"] >= settings["face_similarity_threshold"]
+    assert result["confidence"] == round(result["face_similarity"] * 100, 1)
+
+
+def test_a_different_person_is_not_flagged_by_face(face_a, face_b):
+    if not _face_ready():
+        pytest.skip("InsightFace is not installed")
+
+    analysis = vision_engine.analyze_image(face_b, max_faces=1)
+    result = vision_engine.match_analysis(
+        analysis, _reference_index(face_a), database.get_settings()
+    )
+
+    assert result is None
+
+
+def test_self_test_proves_a_different_photograph_is_recognised():
+    if not _face_ready():
+        pytest.skip("InsightFace is not installed")
+
+    import self_test
+
+    report = self_test.run_self_test()
+    step = next(item for item in report["steps"] if item["key"] == "face")
+    photo = next(
+        item
+        for item in step["metrics"]["photos"]
+        if item["photo"] == "portrait_a.jpg"
+    )
+
+    assert photo["different_photo"] == "portrait_a2.jpg"
+    assert photo["different_photo_similarity"] is not None
+    assert photo["different_photo_matched"] is True
+    assert photo["different_photo_similarity"] >= step["metrics"]["threshold"]
+    # The second photo of the same person must not be used as the "different
+    # person" side of the cross check.
+    assert step["metrics"]["cross_person_similarity"] < 0.25
+    unseen = step["metrics"]["unseen_photo"]
+    assert unseen["second_photo"] == "portrait_a2.jpg"
+    assert unseen["similarity"] >= step["metrics"]["threshold"]
+    assert step["status"] == "pass"
+
+
+def test_self_test_proves_unseen_matching_even_with_a_vault(face_a):
+    """A parent's own vault photo must not hide the "different photo" proof."""
+    if not _face_ready():
+        pytest.skip("InsightFace is not installed")
+
+    import self_test
+    from main import _ingest_photo
+
+    assert _ingest_photo(face_a, "vault_photo.jpg")["added"] is True
+
+    report = self_test.run_self_test()
+    step = next(item for item in report["steps"] if item["key"] == "face")
+    unseen = step["metrics"]["unseen_photo"]
+
+    assert step["metrics"]["reference_source"] == "vault"
+    assert unseen is not None
+    assert unseen["similarity"] >= step["metrics"]["threshold"]
+    assert "different photograph" in step["detail"].lower() or (
+        "separate public-domain photographs"
+    ) in step["detail"]
+    assert step["status"] == "pass"

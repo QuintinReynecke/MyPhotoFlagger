@@ -536,7 +536,7 @@ export default function ScanRunner({
               max={0.75}
               step={0.01}
               display={`${Math.round(settings.face_similarity_threshold * 100)}%`}
-              hint={`A found face must be at least ${Math.round(settings.face_similarity_threshold * 100)}% similar to a vault face. Lower = more matches, more false alarms.`}
+              hint={`A found face must be at least ${Math.round(settings.face_similarity_threshold * 100)}% similar to a vault face. Lower finds harder photos of the same child (other days, other angles) but shows more lookalikes.`}
               onChange={(value) =>
                 updateSetting("face_similarity_threshold", Number(value))
               }
@@ -646,7 +646,7 @@ export default function ScanRunner({
                 <Field
                   label="Max face checks / page"
                   htmlFor="max-faces"
-                  hint="CPU-heavy step"
+                  hint="Photos after this are compared by hash only"
                 >
                   <input
                     id="max-faces"

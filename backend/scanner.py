@@ -165,6 +165,10 @@ _IMAGE_SCRIPT = r"""
 
 
 IMAGE_HARVEST_JS = _IMAGE_SCRIPT
+# Photos per page that get the identity check (face embeddings). Hashing is
+# cheap; this step is the CPU-heavy one, so it is capped — but high enough to
+# cover a whole walked feed in one scan.
+DEFAULT_FACE_CHECKS = 400
 
 
 class _PostScreenshotPage:
@@ -230,6 +234,8 @@ class Scanner:
     current_label: str = ""
     last_match: dict[str, Any] | None = None
     visual_ready: bool = field(init=False, default=False)
+    # Pages already warned that their face-check allowance ran out.
+    face_budget_notices: set[str] = field(default_factory=set, init=False)
 
     def __post_init__(self) -> None:
         self.visual_ready = bool(self.settings.get("use_visual_leads")) and any(
@@ -399,7 +405,9 @@ class Scanner:
             )
 
         cap = int(self.settings.get("max_images_per_page", 120))
-        face_budget = int(self.settings.get("max_faces_per_page", 60))
+        face_budget = int(
+            self.settings.get("max_faces_per_page", DEFAULT_FACE_CHECKS)
+        )
         checked = 0
         found = 0
         for item in walked.items:
@@ -699,7 +707,9 @@ class Scanner:
             screenshot_rel = None
             processed = 0
             found = 0
-            face_budget = int(self.settings.get("max_faces_per_page", 60))
+            face_budget = int(
+            self.settings.get("max_faces_per_page", DEFAULT_FACE_CHECKS)
+        )
             for candidate in candidates:
                 if self._stopped():
                     raise ScanStopped
@@ -872,6 +882,19 @@ class Scanner:
     # ------------------------------------------------------------------ #
     # One candidate image
     # ------------------------------------------------------------------ #
+    def _note_face_budget(self, label: str, page_url: str) -> None:
+        key = page_url or label
+        if key in self.face_budget_notices:
+            return
+        self.face_budget_notices.add(key)
+        limit = int(self.settings.get("max_faces_per_page", DEFAULT_FACE_CHECKS))
+        self.log(
+            "warn",
+            f"{label}: face-check allowance for this page used up ({limit}), so the "
+            "remaining photos here were compared by hash only. Raise 'Max face "
+            "checks / page' to inspect every photo of this page.",
+        )
+
     def _process_image(
         self,
         context: Any,
@@ -956,6 +979,16 @@ class Scanner:
                     match["reason"] += (
                         f" Face cross-check confirms {face_similarity * 100:.1f}% similarity."
                     )
+            elif (
+                match
+                and match["match_type"] in {"exact", "edited"}
+                and entry_for_match
+                and entry_for_match.get("face_count", 0) > 0
+                and face_engine_ready
+            ):
+                self._note_face_budget(
+                    label, snapshot.get("pageUrl") or entry["url"]
+                )
 
             if match is None and face_engine_ready and face_budget > 0:
                 analysis.faces = vision_engine.detect_faces(image, max_faces=5)
@@ -964,6 +997,10 @@ class Scanner:
                     match = vision_engine.match_analysis(
                         analysis, self.vault_index, self.settings
                     )
+            elif match is None and face_engine_ready:
+                self._note_face_budget(
+                    label, snapshot.get("pageUrl") or entry["url"]
+                )
 
             # Last resort: the optional DINOv2 pack compares composition, which
             # survives crops, flips and screenshots that defeat both hashes and
@@ -1214,7 +1251,7 @@ def manual_scan_image(
                 None,
                 page,
                 label,
-                int(settings.get("max_faces_per_page", 60)),
+                int(settings.get("max_faces_per_page", DEFAULT_FACE_CHECKS)),
                 capture,
             )
             return {

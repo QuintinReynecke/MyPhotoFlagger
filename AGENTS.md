@@ -124,6 +124,30 @@ Flow: `POST /api/discover` → `DiscoveryManager` (thread) → engines propose p
   `data/models/`), InsightFace fetching `~/.insightface/models` on first use, and the reverse-image
   engines behind `allow_photo_upload_for_search` (off by default). All three need an explicit
   action by the parent; none may run on their own. Matching itself stays local, always.
+- **The vault photo teaches a face, not a file.** Facial embedding similarity (512-d InsightFace,
+  cosine) is what answers "is this my child in a photo I have never seen?"; pHash only catches
+  copies of the uploaded file. Never describe the tool as "finding similar images" in UI copy or
+  docs — the honest sentence is "it looks for that face in other pictures".
+  Measured on `buffalo_s` with the bundled public-domain pair (`sample_data/portrait_a.jpg` 1863 vs
+  `portrait_a2.jpg` 1860, two genuinely different photographs, pHash distance 32): **same person
+  0.52**, different people **0.08** and **0.02**. Re-measure with
+  `vision_engine.analyze_image(...).faces[0].embedding` + `cosine_similarity` before touching the
+  threshold.
+- **`face_similarity_threshold` default is 0.45, not 0.55.** At 0.55 the measured same-person pair
+  (0.52) was *missed* — the exact case the product exists for. Raise it only when lookalikes flood
+  the list; every finding shows its confidence % for that reason.
+- **Shipped defaults are corrected once, not silently frozen.** `database.SETTINGS_VERSION` +
+  `SETTING_CORRECTIONS` rewrite a stored value only while it still equals the superseded default,
+  then bump the version. `init_db` must **not** seed `settings_version`: seeding it on an old
+  database makes the stored version look current and hides the upgrade. Any new default correction
+  needs an entry plus a test in `tests/test_database.py`.
+- **The face-check cap is per page, not per scan** (`max_faces_per_page`, default 400, counts
+  *images* that get a face pass, up to 5 faces each). Photos past the cap are still hash-checked,
+  and `Scanner._note_face_budget` logs that once per page — a narrowing must never be silent.
+- **`/api/test-pipeline` proves unseen-photo matching on every install.** `self_test.run_self_test`
+  reports `metrics.unseen_photo` (the bundled 1863/1860 pair) even when the vault is full, because a
+  vault copy alone cannot answer "will it find my child in a new photo?". Keep that metric when
+  editing the face step.
 - **Match dedupe** is keyed on `(vault_photo_id, page_url)` plus a query-stripped image URL
   (`database.normalize_media_url`) because CDN tokens rotate — otherwise every re-scan of a TikTok
   or Facebook post duplicates the finding. Dismissed findings are skipped by `is_dismissed`.

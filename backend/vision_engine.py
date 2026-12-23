@@ -423,7 +423,7 @@ def match_analysis(
 ) -> dict[str, Any] | None:
     """Return the single strongest vault match for a scanned image, if any."""
     hash_threshold = int(settings.get("phash_hamming_threshold", 10))
-    face_threshold = float(settings.get("face_similarity_threshold", 0.55))
+    face_threshold = float(settings.get("face_similarity_threshold", 0.45))
     visual_threshold = float(settings.get("visual_similarity_threshold", 0.8))
     visual_enabled = bool(settings.get("use_visual_leads", False))
 

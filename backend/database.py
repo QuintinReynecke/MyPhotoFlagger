@@ -183,16 +183,18 @@ CREATE INDEX IF NOT EXISTS idx_faces_vault ON face_embeddings(vault_photo_id);
 CREATE INDEX IF NOT EXISTS idx_dismissed_vault ON dismissed(vault_photo_id);
 """
 
+SETTINGS_VERSION = 2
+
 DEFAULT_SETTINGS: dict[str, Any] = {
     # Cosine similarity on 512-d InsightFace embeddings required to flag a face.
-    "face_similarity_threshold": 0.55,
+    "face_similarity_threshold": 0.45,
     # Hamming distance on 64-bit perceptual hashes (0 = identical, 10 = loose).
     "phash_hamming_threshold": 10,
     # Ignore images smaller than this on either side (skips icons and logos).
     "min_image_dimension": 150,
     # Politeness / performance caps.
     "max_images_per_page": 120,
-    "max_faces_per_page": 60,
+    "max_faces_per_page": 400,
     "scroll_steps": 8,
     # Walk the whole public feed (TikTok/Pinterest/Reddit and, with your own
     # session, Instagram/Facebook) instead of only what the first page renders.
@@ -219,6 +221,19 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Set once the default site catalogue has been written, so "Clear all"
     # stays cleared instead of coming back on the next start.
     "sites_seeded": False,
+    # Bumped when a shipped default is corrected, so existing installs pick the
+    # correction up instead of keeping a value the parent never chose.
+    "settings_version": 2,
+}
+
+# Corrected shipped defaults: (previous default, new default). Applied once, and
+# only to installs that still hold the previous default.
+SETTING_CORRECTIONS: dict[str, tuple[Any, Any]] = {
+    # A second photograph of the same person measured 0.52 on buffalo_s, so 0.55
+    # silently missed the case the tool exists for.
+    "face_similarity_threshold": (0.55, 0.45),
+    # 60 left most of a walked feed compared by hash only.
+    "max_faces_per_page": (60, 400),
 }
 
 # The places KidGuard can look, in the order the parent sees them. `url` is the
@@ -267,6 +282,10 @@ def init_db() -> None:
         conn.executescript(SCHEMA)
         _migrate(conn)
         for key, value in DEFAULT_SETTINGS.items():
+            if key == "settings_version":
+                # Seeding this on an old database would hide the upgrade: the
+                # corrections run while the stored version is still old.
+                continue
             conn.execute(
                 "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING",
                 (key, json.dumps(value)),
@@ -393,20 +412,45 @@ def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
 # Settings
 # --------------------------------------------------------------------------- #
 def get_settings() -> dict[str, Any]:
-    settings = dict(DEFAULT_SETTINGS)
+    stored: dict[str, Any] = {}
     with connect() as conn:
         for row in conn.execute("SELECT key, value FROM settings"):
             try:
-                settings[row["key"]] = json.loads(row["value"])
+                stored[row["key"]] = json.loads(row["value"])
             except json.JSONDecodeError:
                 continue
-    return _validated_settings(settings)
+        stored = _apply_setting_corrections(conn, stored)
+    return _validated_settings({**DEFAULT_SETTINGS, **stored})
+
+
+def _apply_setting_corrections(
+    conn: sqlite3.Connection, stored: dict[str, Any]
+) -> dict[str, Any]:
+    """Rewrite superseded defaults once, leaving deliberate choices alone."""
+    try:
+        version = int(stored.get("settings_version", 1))
+    except (TypeError, ValueError):
+        version = 1
+    if version >= SETTINGS_VERSION:
+        return stored
+    changed = {"settings_version": SETTINGS_VERSION}
+    for key, (previous, corrected) in SETTING_CORRECTIONS.items():
+        if key in stored and stored[key] == previous:
+            changed[key] = corrected
+    stored.update(changed)
+    for key, value in changed.items():
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, json.dumps(value)),
+        )
+    return stored
 
 
 def _validated_settings(raw: dict[str, Any]) -> dict[str, Any]:
     """Clamp values so a bad payload can never produce a nonsensical scan."""
     raw["face_similarity_threshold"] = round(
-        min(0.95, max(0.30, float(raw.get("face_similarity_threshold", 0.55)))), 3
+        min(0.95, max(0.30, float(raw.get("face_similarity_threshold", 0.45)))), 3
     )
     raw["phash_hamming_threshold"] = int(
         min(32, max(0, int(raw.get("phash_hamming_threshold", 10))))
@@ -418,7 +462,7 @@ def _validated_settings(raw: dict[str, Any]) -> dict[str, Any]:
         min(1000, max(5, int(raw.get("max_images_per_page", 120))))
     )
     raw["max_faces_per_page"] = int(
-        min(1000, max(1, int(raw.get("max_faces_per_page", 60))))
+        min(1000, max(1, int(raw.get("max_faces_per_page", 400))))
     )
     raw["scroll_steps"] = int(min(60, max(0, int(raw.get("scroll_steps", 8)))))
     raw["deep_walk"] = bool(raw.get("deep_walk", True))

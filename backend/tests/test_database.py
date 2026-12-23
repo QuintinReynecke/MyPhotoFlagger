@@ -29,9 +29,12 @@ def _face(vector):
 
 def test_default_settings_are_parent_friendly():
     settings = database.get_settings()
-    assert settings["face_similarity_threshold"] == 0.55
+    # 0.45 rather than 0.55: a second photograph of the same person measured 0.52
+    # on this engine, so the stricter default missed the case that matters.
+    assert settings["face_similarity_threshold"] == 0.45
     assert settings["phash_hamming_threshold"] == 10
     assert settings["min_image_dimension"] == 150
+    assert settings["max_faces_per_page"] == 400
 
 
 def test_settings_are_clamped_to_safe_ranges():
@@ -390,3 +393,53 @@ def test_clearing_can_keep_the_verified_leaks():
     assert [match["id"] for match in database.list_matches(status="all")] == [
         kept["id"]
     ]
+
+
+def test_upgrade_corrects_superseded_defaults_once():
+    """An install saved with the old defaults must not keep the weaker values."""
+    with database.connect() as conn:
+        for key, value in (
+            ("face_similarity_threshold", 0.55),
+            ("max_faces_per_page", 60),
+            ("phash_hamming_threshold", 10),
+        ):
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, database.json.dumps(value)),
+            )
+
+    settings = database.get_settings()
+    assert settings["face_similarity_threshold"] == 0.45
+    assert settings["max_faces_per_page"] == 400
+    assert settings["settings_version"] == database.SETTINGS_VERSION
+
+    # The correction is written, so it happens once and never re-applies.
+    with database.connect() as conn:
+        stored = {
+            row["key"]: database.json.loads(row["value"])
+            for row in conn.execute("SELECT key, value FROM settings")
+        }
+    assert stored["face_similarity_threshold"] == 0.45
+    assert stored["settings_version"] == database.SETTINGS_VERSION
+
+
+def test_upgrade_leaves_a_deliberate_threshold_alone():
+    with database.connect() as conn:
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            ("face_similarity_threshold", database.json.dumps(0.65)),
+        )
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            ("max_faces_per_page", database.json.dumps(60)),
+        )
+
+    settings = database.get_settings()
+
+    assert settings["face_similarity_threshold"] == 0.65
+    # 60 is also a plausible deliberate choice, but it is the old default; the
+    # correction only rewrites a value that still equals it.
+    assert settings["max_faces_per_page"] == 400

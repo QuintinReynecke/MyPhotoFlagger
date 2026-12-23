@@ -90,8 +90,63 @@ def _face_reference_pool() -> tuple[list[Path], str]:
             break
     if with_faces:
         return with_faces, "vault"
-    samples = sorted(paths.sample_data_dir().glob("*.jpg"))
+    # Companions are a second photograph of someone already in the pool, so they
+    # must never stand in for the "different person" side of the cross check.
+    samples = [
+        p for p in sorted(paths.sample_data_dir().glob("*.jpg")) if not _is_companion(p)
+    ]
     return samples[:2], "sample"
+
+
+def _is_companion(path: Path) -> bool:
+    """True for a ``<name>2.jpg`` companion of another bundled sample."""
+    if not path.stem.endswith("2"):
+        return False
+    base = path.with_name(f"{path.stem[:-1]}{path.suffix}")
+    return base.exists()
+
+
+def _second_photo_of_same_person(reference: Path) -> Path | None:
+    """Bundled companion photo of the same person, if the samples include one.
+
+    ``portrait_a.jpg`` is paired with ``portrait_a2.jpg``: a different photograph
+    of the same person, so the self-test can prove the engine recognises a face
+    rather than a file. A parent's vault photos have no such pairing.
+    """
+    if reference.parent != paths.sample_data_dir():
+        return None
+    companion = reference.with_name(f"{reference.stem}2{reference.suffix}")
+    return companion if companion.exists() else None
+
+
+def _similarity_with_photo(embedding: np.ndarray, photo: Path) -> float | None:
+    """Best-face similarity between a known embedding and another photo."""
+    faces = vision_engine.detect_faces(vision_engine.load_image(photo), max_faces=3)
+    if not faces:
+        return None
+    return round(vision_engine.cosine_similarity(embedding, faces[0].embedding), 4)
+
+
+def _unseen_photo_check() -> dict[str, Any] | None:
+    """The bundled pair of two different photographs of one person.
+
+    It runs even when the vault holds the parent's own photos, because "does it
+    recognise my child in a photo it has never seen?" is the question the parent
+    is actually asking, and a vault copy alone cannot answer it.
+    """
+    samples = paths.sample_data_dir()
+    first = samples / "portrait_a.jpg"
+    second = samples / "portrait_a2.jpg"
+    if not (first.exists() and second.exists()):
+        return None
+    faces = vision_engine.detect_faces(vision_engine.load_image(first), max_faces=1)
+    if not faces:
+        return None
+    return {
+        "first_photo": first.name,
+        "second_photo": second.name,
+        "similarity": _similarity_with_photo(faces[0].embedding, second),
+    }
 
 
 def _status_from(ok: bool, warn: bool = False) -> str:
@@ -235,6 +290,12 @@ def run_self_test() -> dict[str, Any]:
                         if variant_faces
                         else 0.0
                     )
+                    other_photo = _second_photo_of_same_person(reference)
+                    other_similarity = (
+                        _similarity_with_photo(top.embedding, other_photo)
+                        if other_photo is not None
+                        else None
+                    )
                     per_photo.append(
                         {
                             "photo": reference.name,
@@ -243,6 +304,15 @@ def run_self_test() -> dict[str, Any]:
                             "resized_jpeg_similarity": round(similarity, 4),
                             "matches_same_child": bool(variant_faces)
                             and similarity >= threshold,
+                            "different_photo": other_photo.name
+                            if other_photo is not None
+                            else None,
+                            "different_photo_similarity": other_similarity,
+                            "different_photo_matched": bool(
+                                other_similarity is not None
+                                and other_similarity >= threshold
+                            ),
+                            "different_photo_face_found": other_similarity is not None,
                         }
                     )
                 cross = (
@@ -257,18 +327,76 @@ def run_self_test() -> dict[str, Any]:
                     for item in per_photo
                     if item.get("detected")
                 ) and any(item.get("detected") for item in per_photo)
-                cross_ok = cross is None or cross < CROSS_FACE_MAX_SIMILARITY
-                face_ok = bool(same_ok and cross_ok)
-                detail = (
-                    "The engine re-identified the same child in a resized, re-compressed copy"
-                    + (
-                        " and kept a different person's face apart."
-                        if cross is not None
-                        else "."
-                    )
-                    if face_ok
-                    else "Facial similarity was outside the expected range for this machine."
+                # A genuinely different photograph of the same person is the case
+                # that matters in real use, so it counts towards the verdict.
+                same_ok = same_ok and all(
+                    item.get("different_photo_matched", True)
+                    for item in per_photo
+                    if item.get("different_photo") and item.get("detected")
                 )
+                unseen = _unseen_photo_check()
+                unseen_ok = (
+                    unseen is None
+                    or unseen["similarity"] is None
+                    or unseen["similarity"] >= threshold
+                )
+                cross_ok = cross is None or cross < CROSS_FACE_MAX_SIMILARITY
+                face_ok = bool(same_ok and cross_ok and unseen_ok)
+                different_photos = [
+                    item
+                    for item in per_photo
+                    if item.get("different_photo") and item.get("detected")
+                ]
+                unseen_similarity = (unseen or {}).get("similarity")
+                if face_ok:
+                    detail = (
+                        "The engine re-identified the same child in a resized, "
+                        "re-compressed copy"
+                        + (
+                            " and in a different photograph of the same person"
+                            if different_photos
+                            else ""
+                        )
+                        + (
+                            " and kept a different person's face apart."
+                            if cross is not None
+                            else "."
+                        )
+                    )
+                    if unseen_similarity is not None:
+                        detail += (
+                            " Two separate public-domain photographs of one person "
+                            f"scored {unseen_similarity * 100:.0f}% similar, above the "
+                            f"{threshold * 100:.0f}% bar, so the face — not the file — is "
+                            "what gets recognised."
+                        )
+                elif not same_ok:
+                    detail = (
+                        "The engine did not re-identify the same child, so face matching "
+                        "will miss leaks on this machine. The measurement is below."
+                    )
+                    if any(
+                        item.get("different_photo_face_found")
+                        and not item.get("different_photo_matched")
+                        for item in different_photos
+                    ):
+                        detail += (
+                            " A different photo of the same person scored below the match "
+                            "threshold — lower the face match strictness to catch cases "
+                            "like it."
+                        )
+                elif not unseen_ok:
+                    detail = (
+                        "The engine did not match two different photographs of the same "
+                        f"person ({unseen_similarity * 100:.0f}% against a "
+                        f"{threshold * 100:.0f}% bar), so photos of your child taken on "
+                        "another day may be missed. Lower the face match strictness."
+                    )
+                else:
+                    detail = (
+                        "The engine did not separate two different people: the cross-face "
+                        "similarity is too high, so face matches may be lookalikes."
+                    )
                 if source == "sample":
                     detail += " Using bundled public-domain sample portraits (not your child)."
                 steps.append(
@@ -285,6 +413,7 @@ def run_self_test() -> dict[str, Any]:
                             "photos": per_photo,
                             "cross_person_similarity": cross,
                             "cross_person_max_allowed": CROSS_FACE_MAX_SIMILARITY,
+                            "unseen_photo": unseen,
                         },
                     }
                 )

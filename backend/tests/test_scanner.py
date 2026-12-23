@@ -466,3 +466,34 @@ def test_feed_walk_without_a_reachable_feed_still_scans_the_page(
 
     assert outcome.matches_found >= 3, "the page view must still run"
     assert any("stub without your own session" in message for _, message in logs)
+
+
+def test_face_check_allowance_running_out_is_reported(site, vaulted_child):
+    """Photos past the cap must still be hash-checked, and the gap must be logged."""
+    entry = database.add_watchlist_entry("Daycare with many photos", f"{site}/index.html")
+    settings = database.get_settings()
+    logs: list[tuple[str, str]] = []
+    runner = scanner.Scanner(
+        settings={
+            **settings,
+            "page_delay_min": 0,
+            "page_delay_max": 0,
+            "scroll_steps": 0,
+            "max_faces_per_page": 1,
+        },
+        vault_index=database.vault_index(),
+        scan_id=database.create_scan(1),
+        log=lambda level, message: logs.append((level, message)),
+        stop_event=threading.Event(),
+    )
+    outcome = runner.run([entry])
+
+    assert outcome.status == "completed"
+    notices = [message for level, message in logs if "compared by hash only" in message]
+    assert len(notices) == 1, notices
+    assert "1" in notices[0]
+    # The hash-only photos still produced findings, so the cap narrows the
+    # identity check without dropping the page.
+    assert outcome.matches_found >= 1
+    matches = database.list_matches(status="all")
+    assert all(match["match_type"] != "facial" for match in matches)

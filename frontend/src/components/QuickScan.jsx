@@ -222,6 +222,12 @@ export default function QuickScan({ onMatchFound, onOpenSavedSites }) {
           picture next to whatever was found. Nothing is uploaded anywhere
           except to the search engines below, and only if you say yes.
         </p>
+        <p className="mt-2 max-w-2xl text-sm leading-relaxed text-ink-soft">
+          KidGuard learns the face in this photo, then looks for{" "}
+          <strong>that face in other pictures</strong> — a different day,
+          different clothes, a different photo entirely. It is not only hunting
+          for copies of this one file.
+        </p>
       </div>
 
       <Card className="p-4 sm:p-5">
