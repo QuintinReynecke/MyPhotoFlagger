@@ -565,3 +565,28 @@ def test_reset_session_on_a_clean_install_says_there_was_nothing_to_delete(clien
     assert body["cleared"] is False
     assert body["session"]["profile_exists"] is False
     assert body["session"]["use_own_session"] is False
+
+
+def test_switching_face_engine_rebuilds_the_vault(client, face_a, opencv_faces):
+    """Vectors from one engine are replaced by the other, never mixed."""
+    assert _upload(client, face_a, "child.jpg").status_code == 200
+    before = database.vault_index()
+    assert before[0]["embeddings"], "no InsightFace embedding was stored"
+    assert before[0]["embeddings"][0]["engine"] == "insightface"
+
+    patched = client.put("/api/settings", json={"face_engine": "opencv"})
+    assert patched.status_code == 200
+    assert patched.json()["face_engine"] == "opencv"
+
+    rebuilt = client.post("/api/vault/faces/rebuild")
+    assert rebuilt.status_code == 200
+    body = rebuilt.json()
+    assert body["engine"] == "opencv"
+    assert body["faces"] >= 1
+    assert body["failed"] == []
+
+    after = database.vault_index()
+    engines = {embedding["engine"] for embedding in after[0]["embeddings"]}
+    assert engines == {"opencv"}
+    assert all(len(embedding["vector"]) == 128 for embedding in after[0]["embeddings"])
+    assert database.face_engines_in_use() == {"opencv": body["faces"]}

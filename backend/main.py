@@ -362,6 +362,9 @@ class SettingsPatch(BaseModel):
     allow_photo_upload_for_search: bool | None = None
     discovery_max_pages: int | None = None
     discovery_max_candidates: int | None = None
+    robots_policy: str | None = None
+    notarize_bundles: bool | None = None
+    face_engine: str | None = None
 
 
 class UrlPayload(BaseModel):
@@ -470,6 +473,7 @@ def _ingest_photo(
         hashes=vision_engine.hashes_with_crops(image),
         pdq_hash=analysis.pdq or "",
         pdq_quality=analysis.pdq_quality,
+        face_engine=vision_engine.active_engine(),
     )
     if models.visual_available():
         database.set_visual_embeddings(
@@ -519,6 +523,8 @@ def list_models() -> dict[str, Any]:
             settings.get("visual_similarity_threshold", 0.8)
         ),
         "face_model": settings.get("face_model") or vision_engine.FACE_MODEL_NAME,
+        "face_engine": vision_engine.face_engine_name(),
+        "face_engines_in_use": database.face_engines_in_use(),
     }
 
 
@@ -554,6 +560,7 @@ def health() -> dict[str, Any]:
         "version": APP_VERSION,
         "data_dir": str(paths.data_dir()),
         "engine": vision_engine.engine_status(),
+        "face_engines_in_use": database.face_engines_in_use(),
         "scan": {"running": scan_manager.is_running()},
         "platforms": len(platforms.PLATFORMS),
         "visual_pack": models.visual_available(),
@@ -714,6 +721,54 @@ async def import_folder(payload: FolderImport) -> dict[str, Any]:
             status_code=400, detail="No supported images were found in that folder."
         )
     return {"results": results, "vault": database.list_vault_photos()}
+
+
+@app.post("/api/vault/faces/rebuild")
+async def rebuild_vault_faces() -> dict[str, Any]:
+    """Re-read every vault photo with the face engine now selected.
+
+    Switching engines leaves the old vectors unusable (512-d vs 128-d), and a
+    photo whose faces were never found would silently fall back to hash-only
+    matching. This makes the switch honest in one click.
+    """
+
+    def process() -> dict[str, Any]:
+        engine = vision_engine.active_engine()
+        photos = [p for p in database.list_vault_photos() if not p.get("ephemeral")]
+        total = 0
+        failed: list[str] = []
+        for photo in photos:
+            path = paths.from_rel(photo.get("rel_path"))
+            if path is None or not path.exists():
+                failed.append(photo["filename"])
+                continue
+            try:
+                image = vision_engine.load_image(path)
+                faces = vision_engine.detect_faces(image)
+                total += database.replace_faces(
+                    int(photo["id"]),
+                    [
+                        {
+                            "embedding": face.embedding,
+                            "det_score": face.det_score,
+                            "bbox": list(face.bbox),
+                        }
+                        for face in faces
+                    ],
+                    engine=engine,
+                )
+            except Exception as exc:
+                logger.warning("Could not re-read %s: %s", photo["filename"], exc)
+                failed.append(photo["filename"])
+        return {
+            "engine": engine,
+            "photos": len(photos),
+            "faces": total,
+            "failed": failed,
+            "vault": database.list_vault_photos(),
+        }
+
+    return await run_in_threadpool(process)
 
 
 @app.delete("/api/vault/{photo_id}")

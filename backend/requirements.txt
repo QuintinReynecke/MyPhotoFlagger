@@ -9,6 +9,8 @@ playwright>=1.48
 # Local face detection + 512-d embeddings on the CPU (no GPU, no cloud).
 insightface>=0.7.3
 onnxruntime>=1.18
+# The second face engine (YuNet + SFace, MIT/Apache-2.0) runs on OpenCV's DNN.
+opencv-python-headless>=4.10
 # Feed walking: ask a site the way its own app does, so scans reach past page one.
 yt-dlp>=2025.1.1
 gallery-dl>=1.29

@@ -46,6 +46,12 @@ React/Vite/Tailwind dashboard. Nothing may leave the machine: no cloud APIs, no 
   in `vision_engine.match_analysis` at ≤ `PDQ_MATCH_THRESHOLD` (0.10). It catches re-encoded and
   resized re-posts that pHash drifts away from; `pdq_distance`/`pdq_quality` travel into the
   evidence metadata.
+- `backend/faces_opencv.py` — second face engine: YuNet detector + SFace 128-d recogniser from
+  opencv_zoo (MIT + Apache-2.0 weights, pinned to commit `48b10fa`), models downloaded once into
+  `data/models/`. Setting `face_engine` picks it; `face_embeddings.engine` records which engine made
+  each vector and `match_analysis` refuses to compare vectors of different lengths.
+  `POST /api/vault/faces/rebuild` re-reads the vault after a switch. `KIDGUARD_MODELS_DIR` lets
+  tests share one download.
 - `backend/self_test.py` — in-app engine self-test (`POST /api/test-pipeline`).
 - `backend/session.py` — **the front page**: session uploads, `state()`, `start_quick_scan()`.
   Uploads are ephemeral vault rows (`vault_photos.ephemeral = 1`) in `data/session/`.

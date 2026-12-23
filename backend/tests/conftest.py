@@ -17,11 +17,26 @@ def isolated_data(tmp_path, monkeypatch):
     data_dir = tmp_path / "data"
     monkeypatch.setenv("KIDGUARD_DATA_DIR", str(data_dir))
     monkeypatch.delenv("KIDGUARD_DB_PATH", raising=False)
+    # Models are 20-40 MB each: share one download across the whole run.
+    monkeypatch.setenv(
+        "KIDGUARD_MODELS_DIR",
+        str(Path(__file__).resolve().parents[2] / "data" / "models"),
+    )
     paths.ensure_dirs()
     database.init_db()
     # The default roster points at real platforms; a test must never open them.
     database.set_all_sites_enabled(False)
     return data_dir
+
+
+@pytest.fixture
+def opencv_faces():
+    """Skip (don't fail) when the optional OpenCV face models are absent."""
+    import faces_opencv
+
+    if not faces_opencv.models_present():
+        pytest.skip("OpenCV face models are not downloaded (data/models).")
+    return faces_opencv
 
 
 @pytest.fixture(scope="session")

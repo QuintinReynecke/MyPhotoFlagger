@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS face_embeddings (
     embedding BLOB NOT NULL,
     det_score REAL NOT NULL DEFAULT 0,
     bbox TEXT NOT NULL DEFAULT '[]',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    engine TEXT NOT NULL DEFAULT 'insightface'
 );
 
 CREATE TABLE IF NOT EXISTS watchlist (
@@ -215,6 +216,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Anchor exported bundles in Bitcoin via OpenTimestamps. Only a file digest
     # leaves the machine, never a photo.
     "notarize_bundles": False,
+    # Which local face engine turns photos into vectors: InsightFace buffalo
+    # (512-d, non-commercial weights) or OpenCV YuNet+SFace (128-d, MIT +
+    # Apache-2.0). Vectors from the two are never compared with each other.
+    "face_engine": "insightface",
     # Optional DINOv2 pack: surfaces heavy crops/rotations as leads to verify.
     "use_visual_leads": False,
     "visual_similarity_threshold": 0.80,
@@ -327,6 +332,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
             ("pdq_hash", "TEXT NOT NULL DEFAULT ''"),
             ("pdq_quality", "REAL"),
         ),
+        "face_embeddings": (("engine", "TEXT NOT NULL DEFAULT 'insightface'"),),
         "sites": (
             ("last_walked", "INTEGER NOT NULL DEFAULT 0"),
             ("last_walk_total", "INTEGER"),
@@ -491,6 +497,10 @@ def _validated_settings(raw: dict[str, Any]) -> dict[str, Any]:
     raw["page_delay_max"] = round(
         min(60.0, max(raw["page_delay_min"], float(raw.get("page_delay_max", 2.0)))), 2
     )
+    engine = str(raw.get("face_engine") or "insightface")
+    raw["face_engine"] = (
+        engine if engine in {"insightface", "opencv"} else "insightface"
+    )
     policy = str(raw.get("robots_policy") or "user_initiated")
     raw["robots_policy"] = (
         policy
@@ -551,6 +561,7 @@ def add_vault_photo(
     ephemeral: bool = False,
     pdq_hash: str = "",
     pdq_quality: float | None = None,
+    face_engine: str = "insightface",
 ) -> dict[str, Any]:
     faces = list(faces)
     now = utcnow()
@@ -582,14 +593,16 @@ def add_vault_photo(
             )
         for face in faces:
             conn.execute(
-                "INSERT INTO face_embeddings (vault_photo_id, embedding, det_score, bbox, created_at)"
-                " VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO face_embeddings"
+                " (vault_photo_id, embedding, det_score, bbox, created_at, engine)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     photo_id,
                     face["embedding"].astype("float32").tobytes(),
                     float(face.get("det_score", 0.0)),
                     json.dumps([round(float(v), 1) for v in face.get("bbox", [])]),
                     now,
+                    face_engine,
                 ),
             )
         row = conn.execute(
@@ -772,7 +785,7 @@ def vault_index() -> list[dict[str, Any]]:
                 }
             )
         for row in conn.execute(
-            "SELECT vault_photo_id, embedding, det_score FROM face_embeddings"
+            "SELECT vault_photo_id, embedding, det_score, engine FROM face_embeddings"
         ):
             entry = index.get(row["vault_photo_id"])
             if entry is None:
@@ -781,9 +794,52 @@ def vault_index() -> list[dict[str, Any]]:
                 {
                     "vector": np.frombuffer(row["embedding"], dtype="float32").copy(),
                     "det_score": row["det_score"],
+                    "engine": row["engine"] or "insightface",
                 }
             )
     return list(index.values())
+
+
+def replace_faces(
+    photo_id: int, faces: Iterable[dict[str, Any]], *, engine: str
+) -> int:
+    """Swap one photo's embeddings for a fresh set from `engine`."""
+    faces = list(faces)
+    now = utcnow()
+    with connect() as conn:
+        conn.execute(
+            "DELETE FROM face_embeddings WHERE vault_photo_id = ?", (photo_id,)
+        )
+        for face in faces:
+            conn.execute(
+                "INSERT INTO face_embeddings"
+                " (vault_photo_id, embedding, det_score, bbox, created_at, engine)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    photo_id,
+                    face["embedding"].astype("float32").tobytes(),
+                    float(face.get("det_score", 0.0)),
+                    json.dumps([round(float(v), 1) for v in face.get("bbox", [])]),
+                    now,
+                    engine,
+                ),
+            )
+        conn.execute(
+            "UPDATE vault_photos SET face_count = ? WHERE id = ?",
+            (len(faces), photo_id),
+        )
+    return len(faces)
+
+
+def face_engines_in_use() -> dict[str, int]:
+    """{engine: number of stored face vectors}, for the "your faces are stale" warning."""
+    with connect() as conn:
+        return {
+            str(row["engine"] or "insightface"): int(row["n"])
+            for row in conn.execute(
+                "SELECT engine, COUNT(*) AS n FROM face_embeddings GROUP BY engine"
+            )
+        }
 
 
 # --------------------------------------------------------------------------- #

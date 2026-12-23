@@ -411,6 +411,21 @@ thing that decides what a search touches:
 WhatsApp chats are end-to-end encrypted, so no scanner can read them; public channel links still
 can, and the row says so. Meta is read through Threads and the Facebook adapter.
 
+### Face engine: two choices, both local
+
+| Engine | Vectors | Licence | When to pick it |
+| --- | --- | --- | --- |
+| **InsightFace buffalo** (default) | 512 numbers per face | Code MIT; **model weights non-commercial** | You want the strongest matching on hard angles and low light. |
+| **OpenCV YuNet + SFace** | 128 numbers per face | MIT + Apache-2.0, weights included | You need everything licensed for any use, or want a 39 MB download instead of a model bundle. |
+
+Both run on the CPU through ONNX Runtime, both are downloaded once into `data/models/`, and neither
+ever sends a photo anywhere. Measured on this repo's sample pair (two different photographs of the
+same person): SFace scores **0.59** for the same person and **0.09–0.13** for different people —
+comparable separation to InsightFace. Switch in *Accuracy packs → Face engine*, then press
+**Re-read my photos with this engine**; vectors from the two engines are never compared with each
+other, so a stale vault degrades to hash-only matching rather than producing nonsense scores, and the
+UI tells you how many vectors are stale.
+
 ### Optional accuracy packs (still 100% local)
 
 The Scan tab has a card called *Accuracy packs*. Both packs are optional, downloaded once, and
@@ -506,6 +521,7 @@ Stored in the local database and edited in the Scan tab:
 | `phash_hamming_threshold` | `10` | Max Hamming distance for a hash match (0–20). `0` = identical files only. |
 | `robots_policy` | `user_initiated` | `user_initiated` reads one page as you would in your browser and records the site's robots.txt objection in the evidence; `respect` stops at any page robots.txt disallows (Facebook and Instagram profiles will be skipped); `ignore` never fetches robots.txt. |
 | `notarize_bundles` | `false` | Stamp each exported bundle with OpenTimestamps. Only a file digest leaves the machine. |
+| `face_engine` | `insightface` | `insightface` (512-d, non-commercial weights) or `opencv` (YuNet + SFace, 128-d, MIT/Apache-2.0). |
 | `min_image_dimension` | `150` | Ignore images smaller than this (icons, logos, avatars). |
 | `max_images_per_page` | `120` | Cap per page to keep scans quick. |
 | `max_faces_per_page` | `400` | Cap on the CPU-heavy face step per page. Photos after the cap on that page are compared by hash only, and the scan log says so. |

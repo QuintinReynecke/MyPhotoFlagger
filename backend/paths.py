@@ -63,7 +63,9 @@ def browsers_dir() -> Path:
 
 
 def models_dir() -> Path:
-    return data_dir() / "models"
+    """Where ONNX models live. Overridable so tests can share one download."""
+    override = os.environ.get("KIDGUARD_MODELS_DIR")
+    return Path(override).expanduser().resolve() if override else data_dir() / "models"
 
 
 def cache_dir() -> Path:

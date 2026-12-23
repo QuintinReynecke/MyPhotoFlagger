@@ -450,9 +450,7 @@ def test_self_test_proves_a_different_photograph_is_recognised():
     report = self_test.run_self_test()
     step = next(item for item in report["steps"] if item["key"] == "face")
     photo = next(
-        item
-        for item in step["metrics"]["photos"]
-        if item["photo"] == "portrait_a.jpg"
+        item for item in step["metrics"]["photos"] if item["photo"] == "portrait_a.jpg"
     )
 
     assert photo["different_photo"] == "portrait_a2.jpg"
@@ -485,9 +483,10 @@ def test_self_test_proves_unseen_matching_even_with_a_vault(face_a):
     assert step["metrics"]["reference_source"] == "vault"
     assert unseen is not None
     assert unseen["similarity"] >= step["metrics"]["threshold"]
-    assert "different photograph" in step["detail"].lower() or (
-        "separate public-domain photographs"
-    ) in step["detail"]
+    assert (
+        "different photograph" in step["detail"].lower()
+        or ("separate public-domain photographs") in step["detail"]
+    )
     assert step["status"] == "pass"
 
 
@@ -504,12 +503,8 @@ def test_pdq_is_computed_and_identical_pictures_are_zero_apart():
 
 
 def test_pdq_separates_different_photographs():
-    a = vision_engine.analyze_image(
-        FIXTURES / "face_a.jpg", detect_faces_enabled=False
-    )
-    b = vision_engine.analyze_image(
-        FIXTURES / "face_b.jpg", detect_faces_enabled=False
-    )
+    a = vision_engine.analyze_image(FIXTURES / "face_a.jpg", detect_faces_enabled=False)
+    b = vision_engine.analyze_image(FIXTURES / "face_b.jpg", detect_faces_enabled=False)
     distance = vision_engine.pdq_distance(a.pdq, b.pdq)
     assert distance is not None
     assert distance / vision_engine.PDQ_BITS > vision_engine.PDQ_MATCH_THRESHOLD
@@ -529,7 +524,9 @@ def test_pdq_rescues_a_match_when_phash_is_blind():
         "embeddings": [],
     }
 
-    match = vision_engine.match_analysis(analysis, [entry], {"phash_hamming_threshold": 10})
+    match = vision_engine.match_analysis(
+        analysis, [entry], {"phash_hamming_threshold": 10}
+    )
 
     assert match is not None
     assert match["vault_photo_id"] == 42
@@ -553,6 +550,100 @@ def test_a_different_picture_is_not_rescued_by_pdq():
         "embeddings": [],
     }
 
-    match = vision_engine.match_analysis(analysis, [entry], {"phash_hamming_threshold": 10})
+    match = vision_engine.match_analysis(
+        analysis, [entry], {"phash_hamming_threshold": 10}
+    )
 
     assert match is None
+
+
+# --- the second face engine (OpenCV Zoo: YuNet + SFace) ---------------------
+
+
+def test_opencv_engine_is_available_and_makes_128_d_vectors(opencv_faces, monkeypatch):
+    assert opencv_faces.available()
+    settings = {**database.get_settings(), "face_engine": "opencv"}
+    monkeypatch.setattr(database, "get_settings", lambda: dict(settings))
+    faces = vision_engine.detect_faces(
+        vision_engine.load_image(SAMPLE_DATA / "portrait_a.jpg")
+    )
+    assert faces, "YuNet found no face in the sample portrait"
+    assert faces[0].embedding.shape == (128,)
+    assert abs(float(np.linalg.norm(faces[0].embedding)) - 1.0) < 1e-4
+
+
+def test_opencv_engine_matches_the_same_person_in_a_second_photo(
+    monkeypatch, opencv_faces
+):
+    """The whole point: a different photo of the same child, found by SFace."""
+    settings = database.get_settings()
+    settings["face_engine"] = "opencv"
+    monkeypatch.setattr(database, "get_settings", lambda: dict(settings))
+    vision_engine.reset_face_session()
+
+    photo = vision_engine.analyze_image(SAMPLE_DATA / "portrait_a.jpg")
+    vault = [
+        {
+            "id": 1,
+            "phash": vision_engine.phash_to_hex(photo.phash),
+            "pdq": None,
+            "filename": "child.jpg",
+            "face_count": len(photo.faces),
+            "rel_path": "",
+            "ephemeral": False,
+            "embeddings": [
+                {
+                    "vector": face.embedding,
+                    "det_score": face.det_score,
+                    "engine": "opencv",
+                }
+                for face in photo.faces
+            ],
+            "phashes": [],
+            "visual_vectors": [],
+        }
+    ]
+    other = vision_engine.analyze_image(SAMPLE_DATA / "portrait_a2.jpg")
+    other.phash = 0
+    other.pdq = None
+
+    found = vision_engine.match_analysis(
+        other, vault, {**settings, "face_similarity_threshold": 0.5}
+    )
+
+    assert found is not None
+    assert found["match_type"] == "facial"
+    assert found["confidence"] >= 0.5
+
+
+def test_vectors_from_two_engines_are_never_compared(monkeypatch, opencv_faces):
+    """A 512-d InsightFace vector must not be scored against a 128-d SFace one."""
+    settings = database.get_settings()
+    settings["face_engine"] = "opencv"
+    monkeypatch.setattr(database, "get_settings", lambda: dict(settings))
+    vision_engine.reset_face_session()
+
+    photo = vision_engine.analyze_image(SAMPLE_DATA / "portrait_a.jpg")
+    other = vision_engine.analyze_image(SAMPLE_DATA / "portrait_a2.jpg")
+    other.phash = 0
+    other.pdq = None
+    foreign = np.zeros(512, dtype=np.float32)
+    foreign[0] = 1.0
+    vault = [
+        {
+            "id": 1,
+            "phash": vision_engine.phash_to_hex(photo.phash),
+            "pdq": None,
+            "filename": "child.jpg",
+            "face_count": 1,
+            "rel_path": "",
+            "ephemeral": False,
+            "embeddings": [
+                {"vector": foreign, "det_score": 0.9, "engine": "insightface"}
+            ],
+            "phashes": [],
+            "visual_vectors": [],
+        }
+    ]
+
+    assert vision_engine.match_analysis(other, vault, settings) is None

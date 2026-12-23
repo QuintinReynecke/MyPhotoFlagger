@@ -306,7 +306,10 @@ def install_chromium() -> dict[str, Any]:
                 capture_output=True,
                 text=True,
                 timeout=1800,
-                env={**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(paths.browsers_dir())},
+                env={
+                    **os.environ,
+                    "PLAYWRIGHT_BROWSERS_PATH": str(paths.browsers_dir()),
+                },
             )
         except subprocess.TimeoutExpired:
             return {

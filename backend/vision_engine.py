@@ -41,6 +41,25 @@ def face_model_name() -> str:
     return chosen or FACE_MODEL_NAME
 
 
+FACE_ENGINES = ("insightface", "opencv")
+
+
+def face_engine_name() -> str:
+    """Which local face engine to use: InsightFace (512-d) or OpenCV (128-d)."""
+    try:
+        import database
+
+        chosen = str(database.get_settings().get("face_engine") or "").strip()
+    except Exception:
+        chosen = ""
+    return chosen if chosen in FACE_ENGINES else "insightface"
+
+
+def active_engine() -> str:
+    """The engine that will actually produce embeddings right now."""
+    return face_engine_name()
+
+
 EMBEDDING_SIZE = 512
 # pHash is coarse: two different people can share a layout-heavy hash. When both
 # images contain a face, a hash match below this similarity is treated as a
@@ -121,6 +140,14 @@ PDQ_BITS = 256
 # re-encoding 2/256, a different photo 124/256. 0.10 (26 bits) sits in the gap.
 PDQ_MATCH_THRESHOLD = 0.10
 PDQ_MIN_PIXELS = 64
+
+
+def _pdq_available() -> bool:
+    try:
+        import pdqhash  # noqa: F401
+    except Exception:
+        return False
+    return True
 
 
 def compute_pdq(image: Image.Image) -> tuple[str | None, float | None]:
@@ -284,11 +311,34 @@ def reset_face_session() -> None:
 
 
 def engine_status() -> dict[str, Any]:
+    engine = face_engine_name()
+    if engine == "opencv":
+        try:
+            import faces_opencv
+
+            opencv_status = faces_opencv.status()
+        except Exception as exc:  # pragma: no cover - import depends on host
+            opencv_status = {"available": False, "error": str(exc)}
+        return {
+            "phash": {"available": True, "bits": PHASH_BITS},
+            "pdq": {"available": _pdq_available(), "bits": PDQ_BITS},
+            "face": {
+                "available": bool(opencv_status.get("available")),
+                "engine": engine,
+                "model": "YuNet + SFace (opencv_zoo)",
+                "provider": "CPUExecutionProvider",
+                "embedding_size": 128,
+                "error": None
+                if opencv_status.get("available")
+                else (opencv_status.get("error") or "Model not loaded yet."),
+            },
+        }
     app = _get_face_app()
     return {
         "phash": {"available": True, "bits": PHASH_BITS},
         "face": {
             "available": app is not None,
+            "engine": engine,
             "model": face_model_name(),
             "provider": "CPUExecutionProvider",
             "embedding_size": EMBEDDING_SIZE,
@@ -309,6 +359,8 @@ def _embedding_from_face(face: Any) -> np.ndarray:
 
 
 def detect_faces(image: Image.Image, *, max_faces: int = 20) -> list[Face]:
+    if face_engine_name() == "opencv":
+        return _detect_faces_opencv(image, max_faces=max_faces)
     app = _get_face_app()
     if app is None:
         return []
@@ -328,6 +380,25 @@ def detect_faces(image: Image.Image, *, max_faces: int = 20) -> list[Face]:
                 embedding=_embedding_from_face(face),
             )
         )
+    faces.sort(key=lambda f: f.det_score, reverse=True)
+    return faces
+
+
+def _detect_faces_opencv(image: Image.Image, *, max_faces: int) -> list[Face]:
+    try:
+        import faces_opencv
+    except Exception as exc:  # pragma: no cover - import depends on host
+        logger.warning("OpenCV face engine could not be imported: %s", exc)
+        return []
+    try:
+        found = faces_opencv.detect_and_embed(image, max_faces=max_faces)
+    except Exception as exc:
+        logger.warning("OpenCV face engine failed: %s", exc)
+        return []
+    faces = [
+        Face(bbox=(x, y, x + w, y + h), det_score=score, embedding=vector)
+        for (x, y, w, h), score, vector in found
+    ]
     faces.sort(key=lambda f: f.det_score, reverse=True)
     return faces
 
@@ -494,6 +565,8 @@ def match_analysis(
 
         for reference in entry.get("embeddings", []):
             for face in analysis.faces:
+                if len(reference["vector"]) != len(face.embedding):
+                    continue  # a 512-d InsightFace vector cannot be compared to a 128-d SFace one
                 similarity = cosine_similarity(face.embedding, reference["vector"])
                 if best_face is None or similarity > best_face[0]:
                     best_face = (similarity, entry, reference["vector"])

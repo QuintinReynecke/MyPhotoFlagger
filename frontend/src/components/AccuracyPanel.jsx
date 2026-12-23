@@ -2,6 +2,23 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
 import { Badge, Button, Card, Icon, Spinner, useToast } from "./ui";
 
+const ENGINES = {
+  insightface: {
+    label: "InsightFace buffalo",
+    vector: "512 numbers per face",
+    license: "Model weights: non-commercial use only",
+    summary:
+      "The default. Strongest on hard angles and low light, but the downloadable buffalo weights are licensed for non-commercial use.",
+  },
+  opencv: {
+    label: "OpenCV YuNet + SFace",
+    vector: "128 numbers per face",
+    license: "MIT + Apache-2.0, weights included",
+    summary:
+      "Slightly less accurate on difficult photos, but everything — code and weights — is licensed for any use, including commercial.",
+  },
+};
+
 // Decimal MB, so the number on the button matches the size quoted in the docs.
 export function formatSize(bytes) {
   if (!bytes) return "—";
@@ -63,6 +80,26 @@ export default function AccuracyPanel({ onChanged }) {
     }
   };
 
+  const rebuildFaces = async () => {
+    setBusyKey("rebuild");
+    try {
+      const result = await api.post("/api/vault/faces/rebuild");
+      toast(
+        `Re-read ${result.photos} photo(s) with ${ENGINES[result.engine].label}: ${result.faces} face(s) found`,
+        result.failed.length ? "neutral" : "good",
+      );
+      if (result.failed.length) {
+        toast(`Could not re-read: ${result.failed.join(", ")}`, "alert");
+      }
+      await load();
+      onChanged?.();
+    } catch (rebuildError) {
+      toast(rebuildError.message, "alert");
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const patchSettings = async (patch) => {
     setSaving(true);
     try {
@@ -87,6 +124,10 @@ export default function AccuracyPanel({ onChanged }) {
     );
   }
 
+  const staleFaces = Object.entries(state.face_engines_in_use || {}).reduce(
+    (total, [engine, count]) => (engine === state.face_engine ? total : total + count),
+    0,
+  );
   const visual = state.packs.find((pack) => pack.key === "visual-leads");
   const visualInstalled = Boolean(visual?.installed && state.visual_available);
 
@@ -227,6 +268,67 @@ export default function AccuracyPanel({ onChanged }) {
           <p className="mt-1 text-xs leading-snug text-ink-soft">
             Higher is stricter. Leads are always marked “Visual lead” and never auto-confirmed — you decide.
           </p>
+        </div>
+      </div>
+
+      <div className="mt-4 rounded-xl border border-line-soft p-4">
+        <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
+          Face engine
+        </p>
+        <p className="mt-1 max-w-xl text-xs leading-snug text-ink-soft">
+          How a face becomes numbers. Both run on this CPU; neither sends anything anywhere. Switching
+          engines means your photos have to be read again — press the button below and it is done.
+        </p>
+        <div className="mt-3 space-y-2">
+          {Object.entries(ENGINES).map(([key, engine]) => {
+            const active = state.face_engine === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                disabled={saving}
+                onClick={() => patchSettings({ face_engine: key })}
+                className={`w-full rounded-lg border px-3 py-2 text-left transition-colors ${
+                  active
+                    ? "border-brand bg-brand/5"
+                    : "border-line-soft hover:border-brand/60"
+                } disabled:opacity-60`}
+              >
+                <span className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-semibold text-ink">{engine.label}</span>
+                  {active ? <Badge tone="good" icon="check">In use</Badge> : null}
+                  <span className="text-[11px] text-ink-faint">
+                    {engine.vector} · {engine.license}
+                  </span>
+                </span>
+                <span className="mt-1 block text-xs leading-snug text-ink-soft">
+                  {engine.summary}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            icon="activities"
+            onClick={rebuildFaces}
+            disabled={busyKey === "rebuild"}
+          >
+            {busyKey === "rebuild" ? (
+              <span className="inline-flex items-center gap-2">
+                <Spinner className="size-3.5" /> Reading photos…
+              </span>
+            ) : (
+              "Re-read my photos with this engine"
+            )}
+          </Button>
+          {staleFaces ? (
+            <span className="text-xs text-alert">
+              {staleFaces} stored face vector(s) come from another engine and are not being used.
+            </span>
+          ) : null}
         </div>
       </div>
     </Card>
