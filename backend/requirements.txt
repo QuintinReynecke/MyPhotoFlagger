@@ -13,3 +13,14 @@ onnxruntime>=1.18
 yt-dlp>=2025.1.1
 gallery-dl>=1.29
 httpx>=0.27
+# Second perceptual hash (Meta/ThreatExchange, BSD): survives re-encoding and
+# resizing that pHash misses.
+pdqhash>=0.2.7
+# robots.txt parsing, so a scan can say what the site allowed.
+protego>=0.3.1
+# "Who posted it": author and site name from the page's own metadata.
+trafilatura>=2.0
+# Evidence bundles as BagIt bags, with a checksum manifest.
+bagit>=1.8.1
+# Optional: anchor bundles in Bitcoin (only a digest leaves the machine).
+opentimestamps-client>=0.7.1

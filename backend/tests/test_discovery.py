@@ -415,9 +415,11 @@ def test_bulk_export_zips_one_folder_per_finding(client, gallery_site, face_a):
     archive = zipfile.ZipFile(io.BytesIO(response.content))
     names = archive.namelist()
     prefix = f"finding-{match['id']:04d}/"
-    assert any(name == f"{prefix}report.txt" for name in names)
-    assert any(name == f"{prefix}metadata.json" for name in names)
-    assert any(name.startswith(f"{prefix}screenshot") for name in names)
+    assert any(name == f"{prefix}bagit.txt" for name in names)
+    assert any(name == f"{prefix}manifest-sha256.txt" for name in names)
+    assert any(name == f"{prefix}data/report.txt" for name in names)
+    assert any(name == f"{prefix}data/metadata.json" for name in names)
+    assert any(name.startswith(f"{prefix}data/screenshot") for name in names)
 
 
 def test_discover_endpoint_explains_the_consent_gate(client, face_a):

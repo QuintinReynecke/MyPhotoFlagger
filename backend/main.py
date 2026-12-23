@@ -468,6 +468,8 @@ def _ingest_photo(
             for face in analysis.faces
         ],
         hashes=vision_engine.hashes_with_crops(image),
+        pdq_hash=analysis.pdq or "",
+        pdq_quality=analysis.pdq_quality,
     )
     if models.visual_available():
         database.set_visual_embeddings(
@@ -1201,7 +1203,12 @@ def export_matches_bulk(payload: BulkExport) -> FileResponse:
             prefix = f"finding-{match['id']:04d}"
             with zipfile.ZipFile(bundle) as inner:
                 for name in inner.namelist():
-                    archive.writestr(f"{prefix}/{name}", inner.read(name))
+                    if name.endswith("/"):
+                        continue
+                    # Drop only the bag's own folder name, so each folder in
+                    # this export still validates as a BagIt bag on its own.
+                    relative = name.split("/", 1)[1]
+                    archive.writestr(f"{prefix}/{relative}", inner.read(name))
     return FileResponse(target, media_type="application/zip", filename=target.name)
 
 

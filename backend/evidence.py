@@ -9,10 +9,13 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 from typing import Any
 
+import bagit
 import database
 import paths
 
@@ -74,11 +77,15 @@ def build_metadata(match: dict[str, Any]) -> dict[str, Any]:
             "image_url": match.get("image_url"),
             "discovered_at": match.get("discovered_at"),
             "captured_via": _captured_via(match),
+            "capture_policy": match.get("capture_policy") or "not recorded",
         },
         "match_analysis": {
             "type": match.get("match_type"),
             "confidence_percent": match.get("confidence"),
             "perceptual_hash_distance_out_of_64": match.get("phash_distance"),
+            "pdq_hash_distance_out_of_256": match.get("pdq_distance"),
+            "pdq_quality": match.get("pdq_quality"),
+            "pdq_hash": match.get("pdq_hash") or None,
             "face_similarity": match.get("face_similarity"),
             "visual_similarity": match.get("visual_similarity"),
             "explanation": match.get("reason"),
@@ -150,12 +157,15 @@ def build_report(match: dict[str, Any]) -> str:
             f"  Image URL ......... {found['image_url']}",
             f"  Discovered at ..... {found['discovered_at']}",
             f"  Captured via ...... {found['captured_via']['method']}",
+            f"  robots.txt ........ {found['capture_policy']}",
             f"  Scanned URL ....... {found['captured_via']['scanned_url']}",
             "",
             "WHY IT MATCHED",
             f"  Match type ........ {analysis['type']}",
             f"  Confidence ........ {analysis['confidence_percent']}%",
             f"  pHash distance .... {analysis['perceptual_hash_distance_out_of_64']} / 64 bits",
+            f"  PDQ distance ...... {analysis['pdq_hash_distance_out_of_256']} / 256 bits",
+            f"  PDQ quality ....... {_score(analysis.get('pdq_quality'))}",
             f"  Face similarity ... {_score(analysis['face_similarity'])}",
             f"  Visual similarity . {_score(analysis.get('visual_similarity'))}",
             f"  Explanation ....... {analysis['explanation']}",
@@ -221,6 +231,73 @@ def lock_verified_evidence(match: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+BAG_PAYLOAD = (
+    "screenshot.png",
+    "matched_image.jpg",
+    "reference_photo.jpg",
+    "metadata.json",
+    "report.txt",
+)
+
+
+def _write_bag(target_dir: Path, match: dict[str, Any]) -> Path:
+    """Lay the evidence out as a BagIt bag.
+
+    BagIt is what libraries, archives and courts already accept: a payload plus
+    a checksum manifest, so a bundle that was altered in transit fails to
+    validate instead of quietly passing as evidence.
+    """
+    bag_root = target_dir / case_id(match)
+    if bag_root.exists():
+        shutil.rmtree(bag_root)
+    bag_root.mkdir(parents=True)
+    # make_bag() moves whatever sits in the bag root into its data/ payload, so
+    # the files are copied in flat and end up under data/ with a manifest.
+    for name in BAG_PAYLOAD:
+        source = target_dir / name
+        if source.exists():
+            shutil.copy2(source, bag_root / name)
+    bagit.make_bag(
+        str(bag_root),
+        {
+            "Source-Organization": "KidGuard Local",
+            "External-Description": f"{case_id(match)} evidence bundle",
+            "Bagging-Date": database.utcnow()[:10],
+            "Bag-Software-Agent": "KidGuard Local (local-only open-source build)",
+        },
+    )
+    return bag_root
+
+
+def _ots_binary() -> str | None:
+    found = shutil.which("ots")
+    if found:
+        return found
+    beside_interpreter = Path(sys.executable).with_name("ots")
+    return str(beside_interpreter) if beside_interpreter.exists() else None
+
+
+def notarize(path: Path) -> Path | None:
+    """Anchor a bundle in Bitcoin via OpenTimestamps. Only a digest leaves."""
+    binary = _ots_binary()
+    if binary is None or not path.exists():
+        return None
+    proof = path.with_suffix(path.suffix + ".ots")
+    if proof.exists():
+        return proof
+    try:
+        subprocess.run(  # noqa: S603 - fixed argument list, no shell
+            [binary, "stamp", path.name],
+            cwd=path.parent,
+            timeout=120,
+            check=True,
+            capture_output=True,
+        )
+    except Exception:
+        return None
+    return proof if proof.exists() else None
+
+
 def build_bundle(match: dict[str, Any]) -> Path:
     """Zip the evidence for one finding (rebuilds the report each time)."""
     target_dir = paths.verified_evidence_dir() / f"match_{int(match['id'])}"
@@ -234,13 +311,20 @@ def build_bundle(match: dict[str, Any]) -> Path:
     )
     (target_dir / "report.txt").write_text(build_report(fresh), encoding="utf-8")
 
+    bag_root = _write_bag(target_dir, fresh)
+
     paths.bundle_dir().mkdir(parents=True, exist_ok=True)
     bundle_path = paths.bundle_dir() / f"{case_id(fresh)}_evidence.zip"
     with zipfile.ZipFile(bundle_path, "w", zipfile.ZIP_DEFLATED) as archive:
-        for file in sorted(target_dir.glob("*")):
+        for file in sorted(bag_root.rglob("*")):
             if file.is_file():
-                archive.write(file, arcname=file.name)
+                archive.write(file, arcname=str(file.relative_to(bag_root.parent)))
     database.update_match(int(match["id"]), bundle_rel=paths.to_rel(bundle_path))
+
+    if database.get_settings().get("notarize_bundles"):
+        proof = notarize(bundle_path)
+        if proof is not None:
+            database.update_match(int(match["id"]), ots_rel=paths.to_rel(proof))
     return bundle_path
 
 

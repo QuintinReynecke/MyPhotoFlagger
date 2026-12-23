@@ -24,8 +24,10 @@ from urllib.parse import urlparse
 import browser as browser_module
 import database
 import deepwalk
+import extract
 import paths
 import platforms
+import robots
 import sources
 import vision_engine
 from PIL import Image
@@ -209,6 +211,10 @@ STUB_PLATFORMS = {"facebook", "instagram"}
 STUB_IMAGE_LIMIT = 25
 
 
+class _RobotsBlocked(Exception):
+    """The site's robots.txt asked us not to fetch this page and we complied."""
+
+
 class ScanStopped(Exception):
     """Raised internally when the parent presses Stop."""
 
@@ -245,6 +251,8 @@ class Scanner:
     visual_ready: bool = field(init=False, default=False)
     # Pages already warned that their face-check allowance ran out.
     face_budget_notices: set[str] = field(default_factory=set, init=False)
+    # What robots.txt said about the source being scanned, carried into evidence.
+    robots_note: str = ""
 
     def __post_init__(self) -> None:
         self.visual_ready = bool(self.settings.get("use_visual_leads")) and any(
@@ -514,7 +522,13 @@ class Scanner:
         opened = 0
         failures = 0
         tier_counts: dict[str, int] = {}
+        policy = str(self.settings.get("robots_policy") or robots.DEFAULT_POLICY)
+        allowed, self.robots_note = robots.check(entry_url, policy)
+        self.log("info" if allowed else "warn", f"{label}: {self.robots_note}")
         try:
+            if not allowed:
+                messages.append(self.robots_note)
+                raise _RobotsBlocked
             if self.settings.get("deep_walk") and deepwalk.can_walk(
                 entry_url, platform.key
             ):
@@ -574,6 +588,8 @@ class Scanner:
                     self.log("error", f"{label}: could not open the page")
                 elif opened:
                     status = "empty"
+        except _RobotsBlocked:
+            status = "blocked_by_robots"
         except ScanStopped:
             raise
         except Exception as exc:  # pragma: no cover - defensive
@@ -611,7 +627,11 @@ class Scanner:
                     f"{label}: a login banner was visible, but {checked} public image(s) "
                     "were still checked.",
                 )
-            stub = platform.key in STUB_PLATFORMS and checked < STUB_IMAGE_LIMIT
+            stub = (
+                platform.key in STUB_PLATFORMS
+                and checked < STUB_IMAGE_LIMIT
+                and status != "blocked_by_robots"
+            )
             if stub:
                 if not (blocked_by_wall or success_wall):
                     self.outcome.login_walls += 1
@@ -753,6 +773,9 @@ class Scanner:
                     or platforms.account_from_url(platform.key, entry.get("url") or "")
                     or account
                 )
+            if not account or platforms.generic_account_name(account):
+                # Last resort: the name the page itself declares in its metadata.
+                account = extract.best_author(html, page_url) or account
             screenshot_rel = None
             processed = 0
             found = 0
@@ -1113,6 +1136,10 @@ class Scanner:
                 capture_tier=(capture or {}).get("tier", ""),
                 discovered_via=(capture or {}).get("discovered_via", ""),
                 found_phash=analysis.phash_hex,
+                capture_policy=self.robots_note,
+                pdq_hash=analysis.pdq or "",
+                pdq_quality=analysis.pdq_quality,
+                pdq_distance=match.get("pdq_distance"),
             )
             self.outcome.matches_found += 1
             self.last_match = record

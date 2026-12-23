@@ -31,7 +31,21 @@ React/Vite/Tailwind dashboard. Nothing may leave the machine: no cloud APIs, no 
   Instagram, TikTok, X, Reddit, Pinterest, YouTube, generic web), login-wall signals, account hints.
 - `backend/browser.py` — Chromium launch/context, own-session profile + cookies, media/font routing.
 - `backend/probe.py` — `POST /api/platforms/probe`: what an anonymous visitor can reach.
-- `backend/evidence.py` — evidence folders, verification locking, reports, zip bundles.
+- `backend/evidence.py` — evidence folders, verification locking, reports, **BagIt** bundles
+  (`bagit.make_bag`: payload under `data/`, `manifest-sha256.txt`), optional OpenTimestamps
+  notarization of the finished zip (`notarize_bundles`), which sends only a digest.
+- `backend/robots.py` — robots.txt via `protego`, cached 6 h per origin. Setting `robots_policy`:
+  `user_initiated` (default) fetches the page once and records the objection in
+  `matches.capture_policy`; `respect` skips the entry (`last_scan_status = "blocked_by_robots"`);
+  `ignore` skips the check. Facebook/Instagram disallow every profile path, so `respect` means no
+  social scanning — that is why the default is not `respect`.
+- `backend/extract.py` — "who posted it" from the page's own metadata (`trafilatura`), with junk
+  author fields ("Authority control databases") filtered out; used as the last fallback for
+  `account_name`.
+- PDQ (`pdqhash`, 256-bit) is stored on `vault_photos.pdq_hash` and `matches.pdq_hash` and compared
+  in `vision_engine.match_analysis` at ≤ `PDQ_MATCH_THRESHOLD` (0.10). It catches re-encoded and
+  resized re-posts that pHash drifts away from; `pdq_distance`/`pdq_quality` travel into the
+  evidence metadata.
 - `backend/self_test.py` — in-app engine self-test (`POST /api/test-pipeline`).
 - `backend/session.py` — **the front page**: session uploads, `state()`, `start_quick_scan()`.
   Uploads are ephemeral vault rows (`vault_photos.ephemeral = 1`) in `data/session/`.

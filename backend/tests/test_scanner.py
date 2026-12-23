@@ -528,3 +528,47 @@ def test_summary_mentions_the_session_when_a_wall_limited_the_scan():
 
     assert "only part of its content" in message
     assert "Use my own browser session" in message
+
+
+def test_robots_respect_policy_skips_the_page(site, vaulted_child, monkeypatch):
+    """Under "respect", a disallowed page is never opened, and the entry says so."""
+    import robots as robots_module
+
+    monkeypatch.setattr(
+        robots_module,
+        "check",
+        lambda url, policy="user_initiated": (
+            False,
+            "robots.txt asks crawlers not to fetch this page. KidGuard stopped.",
+        ),
+    )
+    entry = database.add_watchlist_entry("Blocked Blog", f"{site}/index.html")
+
+    runner = _scan(entry, settings_override={"robots_policy": "respect"})
+
+    assert runner.outcome.matches_found == 0
+    assert runner.outcome.pages_scanned == 1
+    stored = database.get_watchlist_entry(int(entry["id"]))
+    assert stored["last_scan_status"] == "blocked_by_robots"
+    assert "robots.txt" in stored["last_scan_message"]
+
+
+def test_robots_note_travels_with_the_finding(site, vaulted_child, monkeypatch):
+    """Under the default policy the page is read, and the objection is recorded."""
+    import robots as robots_module
+
+    monkeypatch.setattr(
+        robots_module,
+        "check",
+        lambda url, policy="user_initiated": (
+            True,
+            "robots.txt asks crawlers not to fetch this page; it was fetched once.",
+        ),
+    )
+    entry = database.add_watchlist_entry("Daycare Blog", f"{site}/index.html")
+
+    runner = _scan(entry)
+
+    assert runner.outcome.matches_found >= 1
+    match = database.list_matches()[0]
+    assert "fetched once" in match["capture_policy"]

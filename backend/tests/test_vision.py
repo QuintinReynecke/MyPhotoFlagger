@@ -489,3 +489,70 @@ def test_self_test_proves_unseen_matching_even_with_a_vault(face_a):
         "separate public-domain photographs"
     ) in step["detail"]
     assert step["status"] == "pass"
+
+
+# --------------------------------------------------------------------------- #
+# PDQ: the second hash, which reaches edits pHash misses
+# --------------------------------------------------------------------------- #
+def test_pdq_is_computed_and_identical_pictures_are_zero_apart():
+    analysis = vision_engine.analyze_image(
+        FIXTURES / "face_a.jpg", detect_faces_enabled=False
+    )
+    assert analysis.pdq and len(analysis.pdq) == 64
+    assert analysis.pdq_quality is not None
+    assert vision_engine.pdq_distance(analysis.pdq, analysis.pdq) == 0
+
+
+def test_pdq_separates_different_photographs():
+    a = vision_engine.analyze_image(
+        FIXTURES / "face_a.jpg", detect_faces_enabled=False
+    )
+    b = vision_engine.analyze_image(
+        FIXTURES / "face_b.jpg", detect_faces_enabled=False
+    )
+    distance = vision_engine.pdq_distance(a.pdq, b.pdq)
+    assert distance is not None
+    assert distance / vision_engine.PDQ_BITS > vision_engine.PDQ_MATCH_THRESHOLD
+
+
+def test_pdq_rescues_a_match_when_phash_is_blind():
+    """A cropped re-post can drift past pHash; PDQ still recognises it."""
+    analysis = vision_engine.analyze_image(
+        FIXTURES / "face_a.jpg", detect_faces_enabled=False
+    )
+    # A vault entry whose pHash is useless but whose PDQ is the same picture.
+    entry = {
+        "id": 42,
+        "phashes": [0xFFFFFFFFFFFFFFFF],
+        "pdq": analysis.pdq,
+        "filename": "reference.jpg",
+        "embeddings": [],
+    }
+
+    match = vision_engine.match_analysis(analysis, [entry], {"phash_hamming_threshold": 10})
+
+    assert match is not None
+    assert match["vault_photo_id"] == 42
+    assert match["pdq_distance"] == 0
+    assert match["match_type"] in {"exact", "edited"}
+    assert "PDQ" in match["reason"]
+
+
+def test_a_different_picture_is_not_rescued_by_pdq():
+    analysis = vision_engine.analyze_image(
+        FIXTURES / "face_a.jpg", detect_faces_enabled=False
+    )
+    other = vision_engine.analyze_image(
+        FIXTURES / "face_b.jpg", detect_faces_enabled=False
+    )
+    entry = {
+        "id": 43,
+        "phashes": [0xFFFFFFFFFFFFFFFF],
+        "pdq": other.pdq,
+        "filename": "other.jpg",
+        "embeddings": [],
+    }
+
+    match = vision_engine.match_analysis(analysis, [entry], {"phash_hamming_threshold": 10})
+
+    assert match is None

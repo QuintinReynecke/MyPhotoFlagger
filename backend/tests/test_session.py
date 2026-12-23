@@ -141,7 +141,13 @@ def test_deleted_upload_leaves_readable_evidence(client, face_a, tmp_path):
     assert bundle.status_code == 200
     with zipfile.ZipFile(io.BytesIO(bundle.content)) as archive:
         names = set(archive.namelist())
-    assert {"reference_photo.jpg", "matched_image.jpg", "metadata.json"} <= names
+    bag = f"KIDGUARD-MATCH-{finding['id']:06d}"
+    assert {
+        f"{bag}/data/reference_photo.jpg",
+        f"{bag}/data/matched_image.jpg",
+        f"{bag}/data/metadata.json",
+        f"{bag}/manifest-sha256.txt",
+    } <= names
 
 
 def _record_finding(status: str = "pending", image: str = "a.jpg") -> dict:

@@ -79,6 +79,8 @@ class ImageAnalysis:
     # Orientation variants catch re-posts that were flipped or rotated by a phone
     # gallery; a centre-cropped variant catches leaks that were trimmed a little.
     phash_variants: dict[str, int] = field(default_factory=dict)
+    pdq: str | None = None
+    pdq_quality: float | None = None
     visual_embedding: np.ndarray | None = field(default=None, repr=False)
 
     @property
@@ -90,6 +92,8 @@ class ImageAnalysis:
             "width": self.width,
             "height": self.height,
             "phash": self.phash_hex,
+            "pdq": self.pdq,
+            "pdq_quality": self.pdq_quality,
             "faces": [face.as_dict() for face in self.faces],
         }
 
@@ -107,6 +111,49 @@ def phash_from_hex(value: str) -> int:
 
 def hamming_distance(a: int, b: int) -> int:
     return (a ^ b).bit_count()
+
+
+# PDQ is Meta's 256-bit hash (BSD, via ThreatExchange). It survives re-encoding,
+# resizing and mild colour shifts better than pHash, and it reports how much
+# texture it had to work with, so a flat logo cannot masquerade as a photo.
+PDQ_BITS = 256
+# Measured on the sample photos: same picture after a 50% resize scored 6/256,
+# re-encoding 2/256, a different photo 124/256. 0.10 (26 bits) sits in the gap.
+PDQ_MATCH_THRESHOLD = 0.10
+PDQ_MIN_PIXELS = 64
+
+
+def compute_pdq(image: Image.Image) -> tuple[str | None, float | None]:
+    """(256-bit hash as 64 hex chars, quality 0-100) or (None, None) if unavailable."""
+    try:
+        import pdqhash
+    except Exception:
+        return None, None
+    if min(image.width, image.height) < PDQ_MIN_PIXELS:
+        return None, None
+    try:
+        rgb = np.asarray(image.convert("RGB"), dtype=np.uint8)
+        vector, quality = pdqhash.compute(rgb)
+    except Exception:
+        return None, None
+    bits = "".join(str(int(bit)) for bit in np.asarray(vector).reshape(-1))
+    value = int(bits, 2) if bits else 0
+    return f"{value:064x}", round(float(quality), 1)
+
+
+def pdq_distance(a: str | None, b: str | None) -> int | None:
+    if not a or not b:
+        return None
+    try:
+        return hamming_distance(int(a, 16), int(b, 16))
+    except ValueError:
+        return None
+
+
+def pdq_similarity(distance: int | None) -> float | None:
+    if distance is None:
+        return None
+    return round(max(0.0, 1.0 - distance / PDQ_BITS) * 100, 1)
 
 
 def compute_phash(image: Image.Image) -> int:
@@ -309,6 +356,7 @@ def analyze_image(
     embedding = None
     if visual_enabled:
         embedding = visual_embedding(image)
+    pdq, pdq_quality = compute_pdq(image)
     return ImageAnalysis(
         path=Path(path),
         width=image.width,
@@ -316,6 +364,8 @@ def analyze_image(
         phash=variants.get("original", compute_phash(image)),
         faces=faces,
         phash_variants=variants,
+        pdq=pdq,
+        pdq_quality=pdq_quality,
         visual_embedding=embedding,
     )
 
@@ -428,6 +478,7 @@ def match_analysis(
     visual_enabled = bool(settings.get("use_visual_leads", False))
 
     best_hash: tuple[int, str, dict[str, Any]] | None = None
+    best_pdq: tuple[int, dict[str, Any]] | None = None
     best_face: tuple[float, dict[str, Any], np.ndarray] | None = None
     best_visual: tuple[float, dict[str, Any]] | None = None
 
@@ -436,6 +487,10 @@ def match_analysis(
         found = _hash_match(analysis, entry)
         if found is not None and (best_hash is None or found[0] < best_hash[0]):
             best_hash = (found[0], found[1], entry)
+
+        distance = pdq_distance(analysis.pdq, entry.get("pdq"))
+        if distance is not None and (best_pdq is None or distance < best_pdq[0]):
+            best_pdq = (distance, entry)
 
         for reference in entry.get("embeddings", []):
             for face in analysis.faces:
@@ -452,26 +507,63 @@ def match_analysis(
             ):
                 best_visual = (similarity, entry)
 
-    if best_hash and best_hash[0] <= hash_threshold:
-        distance, orientation, entry = best_hash
+    phash_hit = best_hash is not None and best_hash[0] <= hash_threshold
+    pdq_hit = best_pdq is not None and best_pdq[0] / PDQ_BITS <= PDQ_MATCH_THRESHOLD
+
+    if phash_hit or pdq_hit:
+        # pHash says "same file" most precisely; PDQ reaches edits pHash misses.
+        if phash_hit and best_hash is not None:
+            phash_delta: int | None = best_hash[0]
+            orientation = best_hash[1]
+            entry = best_hash[2]
+        else:
+            phash_delta = best_hash[0] if best_hash else None
+            orientation = "original"
+            entry = best_pdq[1]
+        pdq_delta = pdq_distance(analysis.pdq, entry.get("pdq"))
         face_sim = None
         if best_face and best_face[1]["id"] == entry["id"]:
             face_sim = round(float(best_face[0]), 4)
-        reason = _phash_reason(distance)
-        if orientation != "original":
-            reason += (
-                f" It was also {'rotated' if orientation.startswith('rot') else 'flipped'} "
-                f"({orientation}), which is why the raw hash alone looked different."
+
+        if phash_hit and phash_delta is not None:
+            reason = _phash_reason(phash_delta)
+            if orientation != "original":
+                reason += (
+                    f" It was also "
+                    f"{'rotated' if orientation.startswith('rot') else 'flipped'} "
+                    f"({orientation}), which is why the raw hash alone looked different."
+                )
+            if pdq_delta:
+                reason += (
+                    f" PDQ, which survives re-encoding better, differed by only "
+                    f"{pdq_delta} of {PDQ_BITS} bits."
+                )
+        else:
+            reason = (
+                f"PDQ matched with {pdq_delta} of {PDQ_BITS} bits differing — the same "
+                "picture, re-encoded, resized or lightly altered. pHash alone would "
+                "have missed it."
             )
-        if distance > 0 and face_sim is not None:
+        if face_sim is not None and (pdq_delta or (phash_delta or 0) > 0):
             reason += f" Facial similarity also {face_sim * 100:.1f}%."
+
+        exact = (
+            phash_hit
+            and phash_delta == 0
+            and orientation == "original"
+            and pdq_delta in (0, None)
+        )
+        confidence = (
+            phash_similarity(phash_delta)
+            if phash_hit and phash_delta is not None
+            else (pdq_similarity(pdq_delta) or 0.0)
+        )
         return {
             "vault_photo_id": entry["id"],
-            "match_type": "exact"
-            if distance == 0 and orientation == "original"
-            else "edited",
-            "confidence": phash_similarity(distance),
-            "phash_distance": distance,
+            "match_type": "exact" if exact else "edited",
+            "confidence": confidence,
+            "phash_distance": phash_delta if phash_delta is not None else PHASH_BITS,
+            "pdq_distance": pdq_delta,
             "face_similarity": face_sim,
             "visual_similarity": None,
             "reason": reason,
@@ -484,6 +576,7 @@ def match_analysis(
             "match_type": "facial",
             "confidence": round(float(similarity) * 100, 1),
             "phash_distance": best_hash[0] if best_hash else PHASH_BITS,
+            "pdq_distance": best_pdq[0] if best_pdq else None,
             "face_similarity": round(float(similarity), 4),
             "visual_similarity": None,
             "reason": _face_reason(float(similarity), face_threshold),
@@ -504,6 +597,7 @@ def match_analysis(
             "match_type": "visual",
             "confidence": confidence,
             "phash_distance": best_hash[0] if best_hash else PHASH_BITS,
+            "pdq_distance": best_pdq[0] if best_pdq else None,
             "face_similarity": None,
             "visual_similarity": round(float(similarity), 4),
             "reason": _visual_reason(float(similarity), visual_threshold),

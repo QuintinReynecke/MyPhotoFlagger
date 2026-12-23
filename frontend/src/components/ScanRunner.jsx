@@ -31,6 +31,24 @@ const LOG_TONE = {
   info: "text-ink-soft",
 };
 
+const ROBOTS_POLICIES = [
+  {
+    value: "user_initiated",
+    label: "Fetch once, as me",
+    hint: "Reads the page once, the way your own browser would, and records the site's robots.txt objection in the evidence.",
+  },
+  {
+    value: "respect",
+    label: "Obey robots.txt",
+    hint: "Stops at any page the site asks crawlers to skip. Facebook and Instagram profiles will be skipped.",
+  },
+  {
+    value: "ignore",
+    label: "Don't check",
+    hint: "Never fetches robots.txt. Fastest, and the least defensible if you ever have to explain the capture.",
+  },
+];
+
 const TEST_STATUS = {
   pass: { tone: "good", icon: "check", label: "Passed" },
   skip: { tone: "neutral", icon: "lock", label: "Optional" },
@@ -596,6 +614,53 @@ export default function ScanRunner({
                     }
                   />
                 </Field>
+              </div>
+            </div>
+            <div className="md:col-span-2 rounded-xl border border-line-soft bg-paper px-3 py-3">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
+                Permission to fetch
+              </p>
+              <p className="mt-1 max-w-2xl text-xs leading-snug text-ink-soft">
+                Facebook and Instagram ask crawlers to stay off every profile
+                page. A page you open yourself is not a crawl, so the default
+                reads it once and writes the site's objection into the evidence.
+                Choose "Obey robots.txt" to stop instead.
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {ROBOTS_POLICIES.map((option) => {
+                  const active = (settings.robots_policy || "user_initiated") === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      title={option.hint}
+                      onClick={() => updateSetting("robots_policy", option.value)}
+                      className={`rounded-full border px-3 py-1.5 text-xs transition-colors ${
+                        active
+                          ? "border-brand bg-brand text-white"
+                          : "border-line bg-white text-ink-soft hover:border-brand"
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-2 text-[11px] leading-snug text-ink-faint">
+                {ROBOTS_POLICIES.find(
+                  (option) => option.value === (settings.robots_policy || "user_initiated"),
+                )?.hint}
+              </p>
+              <div className="mt-3 border-t border-line-soft pt-3">
+                <Switch
+                  checked={Boolean(settings.notarize_bundles)}
+                  onChange={(next) => updateSetting("notarize_bundles", next)}
+                  label="Anchor exported evidence bundles in Bitcoin (OpenTimestamps)"
+                />
+                <p className="mt-1 text-[11px] leading-snug text-ink-faint">
+                  Proves a bundle existed at a point in time. Only a fingerprint
+                  of the zip leaves this machine — never a photo.
+                </p>
               </div>
             </div>
             <details className="md:col-span-2">

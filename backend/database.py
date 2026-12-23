@@ -209,6 +209,12 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "use_own_session": False,
     "session_headful": False,
     "session_cookies_file": "",
+    # robots.txt policy: "user_initiated" fetches one page on the parent's
+    # instruction and records the objection, "respect" stops, "ignore" skips the check.
+    "robots_policy": "user_initiated",
+    # Anchor exported bundles in Bitcoin via OpenTimestamps. Only a file digest
+    # leaves the machine, never a photo.
+    "notarize_bundles": False,
     # Optional DINOv2 pack: surfaces heavy crops/rotations as leads to verify.
     "use_visual_leads": False,
     "visual_similarity_threshold": 0.80,
@@ -316,7 +322,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
     """Add columns introduced after the first release without losing data."""
     additions = {
         "watchlist": (("platform", "TEXT NOT NULL DEFAULT ''"),),
-        "vault_photos": (("ephemeral", "INTEGER NOT NULL DEFAULT 0"),),
+        "vault_photos": (
+            ("ephemeral", "INTEGER NOT NULL DEFAULT 0"),
+            ("pdq_hash", "TEXT NOT NULL DEFAULT ''"),
+            ("pdq_quality", "REAL"),
+        ),
         "sites": (
             ("last_walked", "INTEGER NOT NULL DEFAULT 0"),
             ("last_walk_total", "INTEGER"),
@@ -329,6 +339,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
             ("discovered_via", "TEXT NOT NULL DEFAULT ''"),
             ("reference_rel", "TEXT"),
             ("found_phash", "TEXT NOT NULL DEFAULT ''"),
+            ("capture_policy", "TEXT NOT NULL DEFAULT ''"),
+            ("pdq_distance", "INTEGER"),
+            ("pdq_quality", "REAL"),
+            ("pdq_hash", "TEXT NOT NULL DEFAULT ''"),
+            ("ots_rel", "TEXT"),
         ),
     }
     for table, columns in additions.items():
@@ -476,6 +491,13 @@ def _validated_settings(raw: dict[str, Any]) -> dict[str, Any]:
     raw["page_delay_max"] = round(
         min(60.0, max(raw["page_delay_min"], float(raw.get("page_delay_max", 2.0)))), 2
     )
+    policy = str(raw.get("robots_policy") or "user_initiated")
+    raw["robots_policy"] = (
+        policy
+        if policy in {"user_initiated", "respect", "ignore"}
+        else "user_initiated"
+    )
+    raw["notarize_bundles"] = bool(raw.get("notarize_bundles", False))
     raw["use_visual_leads"] = bool(raw.get("use_visual_leads", False))
     raw["visual_similarity_threshold"] = round(
         min(0.95, max(0.60, float(raw.get("visual_similarity_threshold", 0.80)))), 3
@@ -527,14 +549,17 @@ def add_vault_photo(
     faces: Iterable[dict[str, Any]],
     hashes: dict[str, int] | None = None,
     ephemeral: bool = False,
+    pdq_hash: str = "",
+    pdq_quality: float | None = None,
 ) -> dict[str, Any]:
     faces = list(faces)
     now = utcnow()
     with connect() as conn:
         cur = conn.execute(
             "INSERT INTO vault_photos"
-            " (filename, rel_path, phash, width, height, face_count, byte_size, created_at, ephemeral)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " (filename, rel_path, phash, width, height, face_count, byte_size, created_at,"
+            " ephemeral, pdq_hash, pdq_quality)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 filename,
                 rel_path,
@@ -545,6 +570,8 @@ def add_vault_photo(
                 byte_size,
                 now,
                 1 if ephemeral else 0,
+                pdq_hash,
+                pdq_quality,
             ),
         )
         photo_id = int(cur.lastrowid)
@@ -709,11 +736,13 @@ def vault_index() -> list[dict[str, Any]]:
     index: dict[int, dict[str, Any]] = {}
     with connect() as conn:
         for row in conn.execute(
-            "SELECT id, phash, filename, face_count, rel_path, ephemeral FROM vault_photos"
+            "SELECT id, phash, pdq_hash, filename, face_count, rel_path, ephemeral"
+            " FROM vault_photos"
         ):
             index[row["id"]] = {
                 "id": row["id"],
                 "phash": row["phash"],
+                "pdq": row["pdq_hash"] or None,
                 "filename": row["filename"],
                 "face_count": row["face_count"],
                 "rel_path": row["rel_path"],
@@ -1023,6 +1052,10 @@ def add_match(**fields: Any) -> dict[str, Any]:
         "discovered_via",
         "reference_rel",
         "found_phash",
+        "capture_policy",
+        "pdq_distance",
+        "pdq_quality",
+        "pdq_hash",
     }
     payload = {key: fields.get(key) for key in columns}
     for key in (
@@ -1036,6 +1069,8 @@ def add_match(**fields: Any) -> dict[str, Any]:
         "capture_tier",
         "discovered_via",
         "found_phash",
+        "capture_policy",
+        "pdq_hash",
     ):
         payload[key] = payload[key] or ""
     payload["match_type"] = payload["match_type"] or "unknown"
@@ -1168,6 +1203,7 @@ def update_match(match_id: int, **fields: Any) -> dict[str, Any] | None:
         "image_rel",
         "evidence_dir",
         "bundle_rel",
+        "ots_rel",
         "reason",
     }
     updates = {k: v for k, v in fields.items() if k in allowed}

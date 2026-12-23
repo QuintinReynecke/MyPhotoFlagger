@@ -292,14 +292,21 @@ def test_full_scan_review_and_evidence_bundle(client, matching_site, face_a):
     assert bundle.headers["content-type"] == "application/zip"
     with zipfile.ZipFile(io.BytesIO(bundle.content)) as archive:
         names = set(archive.namelist())
+        bag = f"KIDGUARD-MATCH-{match['id']:06d}"
+        # BagIt layout: a payload plus a checksum manifest the receiver can verify.
         assert {
-            "screenshot.png",
-            "matched_image.jpg",
-            "reference_photo.jpg",
-            "metadata.json",
-            "report.txt",
+            f"{bag}/bagit.txt",
+            f"{bag}/bag-info.txt",
+            f"{bag}/manifest-sha256.txt",
+            f"{bag}/data/screenshot.png",
+            f"{bag}/data/matched_image.jpg",
+            f"{bag}/data/reference_photo.jpg",
+            f"{bag}/data/metadata.json",
+            f"{bag}/data/report.txt",
         } <= names
-        metadata = json.loads(archive.read("metadata.json"))
+        manifest = archive.read(f"{bag}/manifest-sha256.txt").decode()
+        assert "data/metadata.json" in manifest
+        metadata = json.loads(archive.read(f"{bag}/data/metadata.json"))
         assert metadata["review"]["status"] == "verified"
         assert metadata["match_analysis"]["confidence_percent"] > 0
         assert metadata["found_at"]["image_url"].endswith("leak.jpg")

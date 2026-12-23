@@ -325,11 +325,13 @@ activity log keeps only the real error markers (`invalid`, `suspicious`, `not fo
 ## 6. How matching works
 
 ```
-vault photo ─┬─ 64-bit pHash  + rotations/crops ┐
-             ├─ face crop → 512-d embedding    ┤
-             └─ DINOv2 → 384-d visual vector   ┤   (optional pack)
-                                               ▼
+vault photo ─┬─ 64-bit pHash + rotations/crops ┐
+             ├─ 256-bit PDQ hash                ┤
+             ├─ face crop → 512-d embedding     ┤
+             └─ DINOv2 → 384-d visual vector    ┤   (optional pack)
+                                                ▼
 scanned image ─┬─ pHash, best of its own rotations (≤ threshold → exact/edited copy)
+               ├─ PDQ distance (≤ 10% of bits → same picture, re-encoded)
                ├─ faces (cosine ≥ threshold → facial match)
                └─ DINOv2 vector (cosine ≥ lead threshold → visual lead)
 ```
@@ -337,7 +339,14 @@ scanned image ─┬─ pHash, best of its own rotations (≤ threshold → exac
 1. **pHash** — a 64-bit perceptual hash. Hamming distance `0` is the same image; a small distance
    (default ≤ `10`) catches resizing, re-compression, mild cropping and filters. It is described in
    the UI as *Identical photo* or *Edited copy*.
-2. **Facial matching** — InsightFace `buffalo_s` runs on CPU (`CPUExecutionProvider`), detects
+2. **PDQ** — a second, independent 256-bit hash (Meta's open-source ThreatExchange PDQ). Measured on
+   this repo's sample photos: the same picture after a 50% resize scored **6/256**, after a JPEG
+   re-encode **2/256**, a different photo **124/256**. It is compared alongside pHash and flags a
+   match at ≤ 10% of bits (26/256), so a re-posted photo that pHash drifts away from — a resize, a
+   re-encode, a slight colour shift — is still caught and labelled *Edited copy*, with the reason
+   naming which hash recognised it. PDQ also reports a **quality** score, stored with each finding,
+   so a flat logo cannot masquerade as a photograph.
+3. **Facial matching** — InsightFace `buffalo_s` runs on CPU (`CPUExecutionProvider`), detects
    faces in vault photos and in scanned images, and compares 512-d embeddings by cosine
    similarity. Threshold defaults to `0.45` (adjustable 0.45–0.75). This is what finds a photo of
    your child that you have never seen: a different day, different clothes, a different photograph
@@ -355,23 +364,23 @@ scanned image ─┬─ pHash, best of its own rotations (≤ threshold → exac
    photograph of a **statue** of that person at 48.5% — a sculpted face is still a face. Expect a
    few of those; that is what the confidence % and the side-by-side comparison are for, and
    **False positive** keeps them out of later scans.
-3. **Hash-coincidence guard** — if the pHash says "identical" but both photos contain faces that
+4. **Hash-coincidence guard** — if the pHash says "identical" but both photos contain faces that
    clearly *do not* match (e.g. a stock template with a different child), the finding is rejected
    and logged. This is what keeps layout look-alikes from flooding the list.
-4. **Facial-only cross-check** — a hash hit on a face-heavy reference must also pass the facial
+5. **Facial-only cross-check** — a hash hit on a face-heavy reference must also pass the facial
    check, again to prevent false "identical" flags.
-5. **Framing hashes** — vault photos are also hashed rotated 90°/180° and mirrored, and trimmed by
+6. **Framing hashes** — vault photos are also hashed rotated 90°/180° and mirrored, and trimmed by
    4% and 8%, and scanned images are hashed in their own four orientations. A repost that someone
    rotated in their gallery or trimmed before uploading still matches, and the UI says which change
    it survived.
-6. **Visual leads (optional pack)** — if you install the 24 MB DINOv2-small pack, composition is
+7. **Visual leads (optional pack)** — if you install the 24 MB DINOv2-small pack, composition is
    compared too. This is the only thing that can catch a heavy crop, a screenshot of a screen, or a
    photo where the face is covered by a sticker — the cases where hashing and face matching both
    fail. Such a finding is labelled **Visual lead**, never auto-confirmed, and always needs your eye.
-7. **Deduplication** — re-scanning the same page does not create duplicate rows for the same
+8. **Deduplication** — re-scanning the same page does not create duplicate rows for the same
    photo + image URL; dismissed findings are skipped entirely. The same image on a *different*
    page is kept as a separate finding, because where it appears matters.
-8. **A new scan starts clean** — the previous search's pending findings are deleted, with their
+9. **A new scan starts clean** — the previous search's pending findings are deleted, with their
    evidence copies, so the list only shows what the current search found. Verified leaks (their
    evidence is locked) and false positives (your ignore list) survive, and the report tells you how
    many rows it cleared.
@@ -449,13 +458,41 @@ data/
     │   ├── reference_photo.jpg
     │   ├── metadata.json
     │   └── report.txt
-    └── bundles/                    # generated .zip downloads
+    └── bundles/                    # generated .zip downloads (+ .zip.ots proofs)
 ```
 
-The bundle is a standard zip with `screenshot.png`, `matched_image.jpg`, `reference_photo.jpg`,
-`metadata.json` (machine-readable: case id, URLs, timestamps, match analysis, file SHA-256 hashes,
-review history) and `report.txt` (human-readable log you can attach to a platform report or police
-complaint). Bundles are only served for findings you have marked as verified.
+Each bundle is a **BagIt bag** — the package format libraries, archives and courts already accept:
+
+```
+KIDGUARD-MATCH-000007/
+├── bagit.txt                  # "this is a BagIt 1.0 bag"
+├── bag-info.txt               # who made it, when, and for which case
+├── manifest-sha256.txt        # SHA-256 of every payload file
+├── tagmanifest-sha256.txt     # SHA-256 of the manifest itself
+└── data/
+    ├── screenshot.png         # full-page capture, timestamped
+    ├── matched_image.jpg      # the image as it appeared on the page
+    ├── reference_photo.jpg    # the vault photo it matched
+    ├── metadata.json          # case id, URLs, timestamps, match analysis (pHash + PDQ +
+    │                          # face + visual scores), robots.txt policy, file hashes, history
+    └── report.txt             # human-readable log for a platform report or police complaint
+```
+
+The **who** field is read from the page's own author and site metadata (trafilatura), so a finding
+says "Riverdale Primary" where a domain alone would say "facebook.com".
+
+Because every file is checksummed, a bundle that was altered in transit fails to validate instead of
+quietly passing as evidence. Validate one with any BagIt tool (`pip install bagit`, then
+`python -m bagit --validate KIDGUARD-MATCH-000007/`), or with `sha256sum -c` on the manifest.
+
+Bundles are only served for findings you have marked as verified.
+
+**Notarizing a bundle (optional).** Turn on *Anchor exported evidence bundles in Bitcoin* in the Scan
+tab and KidGuard stamps each `.zip` with [OpenTimestamps](https://opentimestamps.org) the moment it is
+built. The proof (`KIDGUARD-MATCH-000007_evidence.zip.ots`) is stored next to the zip and can be
+verified offline later with `ots verify` — it shows the bundle existed at that moment and has not
+changed since. Only a SHA-256 digest of the zip is sent to the public calendar servers; no photo, no
+filename and no personal detail ever leaves the machine. Leave it off and bundles stay 100% local.
 
 Back up `data/` and you have backed up everything.
 
@@ -467,6 +504,8 @@ Stored in the local database and edited in the Scan tab:
 | --- | --- | --- |
 | `face_similarity_threshold` | `0.45` | Cosine similarity needed for a facial match (0.45–0.75). Lower = finds harder photos of the same child, more lookalikes to dismiss. |
 | `phash_hamming_threshold` | `10` | Max Hamming distance for a hash match (0–20). `0` = identical files only. |
+| `robots_policy` | `user_initiated` | `user_initiated` reads one page as you would in your browser and records the site's robots.txt objection in the evidence; `respect` stops at any page robots.txt disallows (Facebook and Instagram profiles will be skipped); `ignore` never fetches robots.txt. |
+| `notarize_bundles` | `false` | Stamp each exported bundle with OpenTimestamps. Only a file digest leaves the machine. |
 | `min_image_dimension` | `150` | Ignore images smaller than this (icons, logos, avatars). |
 | `max_images_per_page` | `120` | Cap per page to keep scans quick. |
 | `max_faces_per_page` | `400` | Cap on the CPU-heavy face step per page. Photos after the cap on that page are compared by hash only, and the scan log says so. |
