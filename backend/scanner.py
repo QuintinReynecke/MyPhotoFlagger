@@ -300,7 +300,10 @@ class Scanner:
         )
         self.current_label = label
         self.current_url = entry_url
+        # Count entries here, not tiers: a page that yields no images was still opened,
+        # and "pages" in the UI means sources the parent asked for.
         self.pages_visited += 1
+        self.outcome.pages_scanned += 1
         self.log(
             "info",
             f"Opening “{label}” → {entry_url} [{platform.name}]",
@@ -532,7 +535,6 @@ class Scanner:
                     continue
                 screenshot_rel, face_budget = result
                 found += 1
-            self.outcome.pages_scanned += 1
             return found, processed, "", login_wall, False
         finally:
             try:

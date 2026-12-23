@@ -12,6 +12,7 @@ import database
 import discovery
 import paths
 import pytest
+import scanner
 
 pytest.importorskip("playwright.sync_api")
 
@@ -376,3 +377,32 @@ def test_status_reports_live_consent():
         assert manager.snapshot()["allow_photo_upload_for_search"] is True
     finally:
         database.update_settings({"allow_photo_upload_for_search": False})
+
+
+def test_scan_record_counts_every_entry_opened(gallery_site, face_a):
+    """A page that yields nothing was still opened; the record must say 2/2, not 1/2."""
+    from main import _ingest_photo
+
+    _ingest_photo(face_a, "child.jpg")
+    settings = {
+        **database.get_settings(),
+        "page_delay_min": 0,
+        "page_delay_max": 0,
+        "scroll_steps": 1,
+    }
+    scan_id = database.create_scan(2)
+    runner = scanner.Scanner(
+        settings=settings,
+        vault_index=database.vault_index(),
+        scan_id=scan_id,
+        log=lambda *_: None,
+        stop_event=threading.Event(),
+    )
+    outcome = runner.run(
+        [
+            {"label": "index", "url": gallery_site + "/"},
+            {"label": "album", "url": gallery_site + "/album/"},
+        ]
+    )
+    assert outcome.pages_scanned == 2
+    assert runner.pages_visited == 2
