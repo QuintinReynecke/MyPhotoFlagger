@@ -746,6 +746,19 @@ PLATFORMS: dict[str, Platform] = {
 }
 
 
+# Regional domains (pinterest.ca, tiktok.de …) share the brand but not the host.
+_BRAND_LABELS = {
+    "pinterest": "pinterest",
+    "tiktok": "tiktok",
+    "instagram": "instagram",
+    "facebook": "facebook",
+    "twitter": "twitter",
+    "reddit": "reddit",
+    "youtube": "youtube",
+    "whatsapp": "whatsapp",
+}
+
+
 def detect(url: str) -> Platform:
     """Pick the adapter for a URL (falls back to the generic web adapter)."""
     host = (urlparse(url).hostname or "").lower()
@@ -754,6 +767,10 @@ def detect(url: str) -> Platform:
             continue
         if any(host == h or host.endswith("." + h) for h in platform.hosts):
             return platform
+    label = host.removeprefix("www.").split(".")[0]
+    for key, brand in _BRAND_LABELS.items():
+        if label == brand:
+            return PLATFORMS[key]
     return PLATFORMS["web"]
 
 
