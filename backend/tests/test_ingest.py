@@ -172,6 +172,7 @@ def test_zip_archive_import_scores_its_images(client, face_a, vaulted_child):
     body = response.json()
     assert body["images_seen"] == 1
     assert body["findings"]
+    assert body["coverage"]["capture_mode"] == "saved_page"
     stored = database.get_match(body["findings"][0]["id"])
     assert stored["capture_tier"] == "archive_import"
     assert "Saved daycare page" in (stored["account_name"] or "")

@@ -61,6 +61,7 @@ export default function ScanRunner({
   onScanQueued,
   onScanFinished,
   onMatchFound,
+  onOpenCapture,
 }) {
   const toast = useToast();
   const [status, setStatus] = useState(null);
@@ -317,6 +318,18 @@ export default function ScanRunner({
                 tone={status?.login_walls ? "amber" : undefined}
               />
             </div>
+            {status?.login_walls && onOpenCapture ? (
+              <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber/30 bg-amber-soft/50 px-3 py-2">
+                <p className="flex-1 text-[11px] text-amber">
+                  {status.login_walls} site(s) showed only their public part because
+                  nobody was signed in. You can read those pages yourself without
+                  giving KidGuard your password.
+                </p>
+                <Button size="sm" variant="secondary" icon="lock" onClick={onOpenCapture}>
+                  Read them from my browser
+                </Button>
+              </div>
+            ) : null}
             {status?.coverage ? (
               <p className="mt-2 text-[11px] text-ink-faint">
                 {status.coverage.candidates_found != null

@@ -616,6 +616,7 @@ auto-watch* (schedule and keywords):
 | `robots_policy` | `user_initiated` | `user_initiated` reads one page as you would in your browser and records the site's robots.txt objection in the evidence; `respect` stops at any page robots.txt disallows (Facebook and Instagram profiles will be skipped); `ignore` never fetches robots.txt. |
 | `notarize_bundles` | `false` | Stamp each exported bundle with OpenTimestamps. Only a file digest leaves the machine. |
 | `face_engine` | `insightface` | `insightface` (512-d, non-commercial weights) or `opencv` (YuNet + SFace, 128-d, MIT/Apache-2.0). |
+| `browser_engine` | `auto` | `auto`, `camoufox` (if installed) or `chromium`. A host that cannot start Camoufox falls back to Chromium and says so in the scan log. |
 | `min_image_dimension` | `150` | Ignore images smaller than this (icons, logos, avatars). |
 | `max_images_per_page` | `120` | Cap per page to keep scans quick. |
 | `max_faces_per_page` | `400` | Cap on the CPU-heavy face step per page. Photos after the cap on that page are compared by hash only, and the scan log says so. |
@@ -755,7 +756,6 @@ kidguard-local/
 │   ├── deepwalk.py         # Whole-feed walking via yt-dlp / gallery-dl / public .json
 │   ├── sources.py          # The site roster: defaults, add/clear, per-row status
 │   ├── browser.py          # Browser launch (Camoufox when installed, else Chromium), sessions
-│   ├── crawler.py          # Polite multi-page harvest: Crawlee when installed, else Playwright
 │   ├── ingest.py           # Your own browser + saved pages: token, decoding, scoring
 │   ├── text_pivot.py       # Keyword discovery (DuckDuckGo / local SearXNG), never image upload
 │   ├── scheduler.py        # Recurring scans and word searches, state in SQLite
@@ -795,7 +795,7 @@ kidguard-local/
 | A capture found nothing but the page clearly shows the photo | Some CDNs refuse cross-origin reads. Save the page (Ctrl+S → *Webpage, complete*) and import it instead; the saved copy is scored locally. |
 | Photos of a *different* child match | Raise the facial threshold (0.60–0.70) and mark such findings as **False positive** so they are skipped in future scans. |
 | My child appears in a photo but nothing was found | Add more reference photos (different angles/ages), lower the facial threshold slightly, or scan the direct image/page URL. |
-| Want anti-detect browsing (optional) | `pip install camoufox && python -m camoufox fetch`, then `pip install crawlee`. KidGuard detects both and uses them; without them it falls back to Playwright Chromium with the same result shape. |
+| Want anti-detect browsing (optional) | `pip install camoufox && python -m camoufox fetch`, then choose *Browser engine: Camoufox* in Settings. KidGuard detects it and falls back to Playwright Chromium when it is absent, with the same result shape. |
 | Windows: `pip install insightface` fails | Use Python 3.10–3.12 (not 3.13), install "Desktop development with C++" from Visual Studio Build Tools, then retry. `KIDGUARD_DISABLE_FACE=1` works without it. |
 
 Logs from `start.sh` are printed in the terminal; the backend also logs to it (`kidguard.*`).

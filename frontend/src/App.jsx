@@ -155,6 +155,7 @@ function MoreOptions({
           onScanQueued={() => navigate("scan")}
           onScanFinished={onScanFinished}
           onMatchFound={() => navigate("matches")}
+          onOpenCapture={() => navigate("capture")}
         />
       ) : active === "find" ? (
         <DiscoverPanel onNavigate={navigate} onMatchFound={refreshStats} />

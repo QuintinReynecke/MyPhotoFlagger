@@ -123,6 +123,7 @@ def _temp_image(raw: bytes, suffix: str) -> Path:
 
 @dataclass
 class IngestResult:
+    capture_mode: str = "user_browser_assisted"
     images_seen: int = 0
     media_scored: int = 0
     media_gated_out: int = 0
@@ -145,7 +146,7 @@ class IngestResult:
             "errors": self.errors,
             "warnings": self.warnings,
             "coverage": {
-                "capture_mode": "user_browser_assisted",
+                "capture_mode": self.capture_mode,
                 "candidates_found": self.images_seen,
                 "media_decoded": self.media_scored,
                 "media_gated_out": self.media_gated_out,
@@ -446,7 +447,7 @@ def process_archive(
     """Score a page the parent saved, without opening any network connection."""
     settings = database.get_settings()
     vault_index = database.vault_index()
-    result = IngestResult()
+    result = IngestResult(capture_mode="saved_page")
     suffix = path.suffix.lower()
 
     collected: list[tuple[bytes, str]] = []
