@@ -266,11 +266,13 @@ Four more things make this work in practice:
 1. **Check access first.** The Scan tab has *Check access before you scan*: it opens the URL with
    the platform's plan and reports, without downloading photos, how many images an anonymous
    visitor can actually reach and whether a login wall got in the way.
-2. **Own session (optional).** Instagram and X render little for strangers, and friends-only
-   Facebook timelines render nothing. *Your own login, kept on this computer* lets you sign in once
-   in a local Chromium window (`data/browser_profile/`, never uploaded), or link a Netscape
-   `cookies.txt` exported from your own browser. Scans then reuse that session; the toggle is also
-   respected by the access check.
+2. **Public first; a login is optional.** The default is exactly what a stranger sees: no account,
+   no cookies, nothing to configure. Instagram and X render little for strangers, and friends-only
+   Facebook timelines render nothing — only then is *a login you already have* useful. Sign in once in
+   a local Chromium window (`data/browser_profile/`, never uploaded) or link a Netscape `cookies.txt`
+   exported from your own browser, then flip *Also use my saved session*. A **Reset session** button
+   sits next to the scan controls and on the session panel: one click (twice, to be sure) deletes the
+   saved profile and cookie copy and puts scans back on public content.
 3. **Manual image check.** For feeds no browser can reach without your account (private groups,
    friends-only posts), open the post in your normal browser, copy the image address, paste it into
    *Check one image you already found* — KidGuard downloads that single image, runs the same pHash

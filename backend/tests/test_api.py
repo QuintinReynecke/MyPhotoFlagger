@@ -512,3 +512,49 @@ def test_sites_payload_carries_how_far_each_walk_reached(client):
     assert row["last_walked"] == 300
     assert row["last_walk_total"] == 364
     assert "300 posts of ~364" in row["status_detail"]
+
+
+def test_reset_session_forgets_profile_cookies_and_the_linked_file(client):
+    import browser
+    import paths
+
+    profile = paths.session_dir().parent / "browser_profile"
+    profile.mkdir(parents=True, exist_ok=True)
+    (profile / "Cookies").write_text("session")
+    linked = paths.data_dir() / "my_cookies.txt"
+    linked.write_text("# Netscape HTTP Cookie File\n")
+    browser.write_netscape_cookies(
+        [
+            {
+                "name": "sessionid",
+                "value": "abc",
+                "domain": ".instagram.com",
+                "path": "/",
+            }
+        ],
+        browser.exported_cookies_file(),
+    )
+    client.put("/api/settings", json={"use_own_session": True})
+    client.put("/api/session/cookies", json={"path": str(linked)})
+    before = client.get("/api/session").json()
+    assert before["profile_exists"] is True
+    assert before["exported_cookies"]
+    assert before["cookies_file"] == str(linked)
+
+    body = client.delete("/api/session").json()
+
+    assert body["cleared"] is True
+    session = body["session"]
+    assert session["profile_exists"] is False
+    assert session["use_own_session"] is False
+    assert session["cookies_file"] is None
+    assert session["exported_cookies"] is None
+    assert linked.exists(), "the parent's own export is never deleted"
+
+
+def test_reset_session_on_a_clean_install_says_there_was_nothing_to_delete(client):
+    body = client.delete("/api/session").json()
+
+    assert body["cleared"] is False
+    assert body["session"]["profile_exists"] is False
+    assert body["session"]["use_own_session"] is False

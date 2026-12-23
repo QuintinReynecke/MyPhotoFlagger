@@ -1421,7 +1421,9 @@ def set_cookie_file(payload: CookieFilePayload) -> dict[str, Any]:
 @app.delete("/api/session")
 def clear_session() -> dict[str, Any]:
     cleared = browser_module.clear_session()
-    settings = database.update_settings({"use_own_session": False})
+    settings = database.update_settings(
+        {"use_own_session": False, "session_cookies_file": ""}
+    )
     return {"cleared": cleared, "session": browser_module.session_status(settings)}
 
 

@@ -151,7 +151,7 @@ def export_context_cookies(context: Any) -> Path | None:
     if not cookies:
         return None
     try:
-        return write_netscape_cookies(cookies, paths.session_dir() / "cookies.txt")
+        return write_netscape_cookies(cookies, exported_cookies_file())
     except OSError as exc:  # pragma: no cover - disk trouble
         logger.warning("Could not save session cookies: %s", exc)
         return None
@@ -277,8 +277,14 @@ def open_login_window(
     }
 
 
+def exported_cookies_file() -> Path:
+    """The cookie copy KidGuard writes for its own feed walkers."""
+    return paths.session_dir() / "cookies.txt"
+
+
 def clear_session() -> bool:
-    """Delete the stored profile so the next scan is anonymous again."""
+    """Delete the stored profile and cookie copy so scans are anonymous again."""
+    exported_cookies_file().unlink(missing_ok=True)
     directory = profile_dir()
     if not directory.exists():
         return False
@@ -308,6 +314,9 @@ def session_status(settings: dict[str, Any]) -> dict[str, Any]:
         "cookies_file": str(cookie_file) if cookie_file else None,
         "cookies_file_configured": bool(
             (settings.get("session_cookies_file") or "").strip()
+        ),
+        "exported_cookies": (
+            str(exported_cookies_file()) if exported_cookies_file().exists() else None
         ),
         "use_own_session": bool(settings.get("use_own_session")),
         "headful": bool(settings.get("session_headful")),

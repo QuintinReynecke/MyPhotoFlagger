@@ -1,6 +1,16 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import { Badge, Button, Card, Field, Icon, Spinner, Switch, inputClass, useToast } from "./ui";
+import {
+  Badge,
+  Button,
+  Card,
+  Field,
+  Icon,
+  Spinner,
+  Switch,
+  inputClass,
+  useToast,
+} from "./ui";
 
 const VERDICT = {
   public: { tone: "good", icon: "check", label: "Public content reachable" },
@@ -28,7 +38,9 @@ function ProbeResult({ result }) {
           {meta.label}
         </Badge>
         <Badge tone="neutral">{result.platform?.name}</Badge>
-        <span className="text-[11px] text-ink-faint">{result.seconds}s · {result.session?.mode?.replace("-", " ")}</span>
+        <span className="text-[11px] text-ink-faint">
+          {result.seconds}s · {result.session?.mode?.replace("-", " ")}
+        </span>
       </div>
       <p className="text-sm leading-snug text-ink-soft">{result.message}</p>
       <ul className="space-y-1.5">
@@ -38,8 +50,12 @@ function ProbeResult({ result }) {
             className="rounded-lg border border-line-soft bg-paper px-3 py-2 text-xs text-ink-soft"
           >
             <div className="flex flex-wrap items-center gap-2">
-              <span className="font-semibold text-ink">{TIER[attempt.tier] || attempt.tier}</span>
-              {attempt.status ? <Badge tone="neutral">HTTP {attempt.status}</Badge> : null}
+              <span className="font-semibold text-ink">
+                {TIER[attempt.tier] || attempt.tier}
+              </span>
+              {attempt.status ? (
+                <Badge tone="neutral">HTTP {attempt.status}</Badge>
+              ) : null}
               <Badge tone={attempt.images ? "good" : "neutral"} icon="image">
                 {attempt.images} image{attempt.images === 1 ? "" : "s"}
               </Badge>
@@ -48,7 +64,9 @@ function ProbeResult({ result }) {
                   login wall
                 </Badge>
               ) : null}
-              {attempt.error ? <Badge tone="alert">{attempt.error}</Badge> : null}
+              {attempt.error ? (
+                <Badge tone="alert">{attempt.error}</Badge>
+              ) : null}
             </div>
             <p className="mt-1 leading-snug">{attempt.note}</p>
           </li>
@@ -71,6 +89,8 @@ export default function AccessPanel({ onFound }) {
   const [cookiePath, setCookiePath] = useState("");
   const [savingCookies, setSavingCookies] = useState(false);
   const [openingLogin, setOpeningLogin] = useState(false);
+  const [confirmingReset, setConfirmingReset] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
   const loadSession = () =>
     api
@@ -91,9 +111,14 @@ export default function AccessPanel({ onFound }) {
     setProbing(true);
     setProbeResult(null);
     try {
-      const body = await api.post("/api/platforms/probe", { url: probeUrl.trim() });
+      const body = await api.post("/api/platforms/probe", {
+        url: probeUrl.trim(),
+      });
       setProbeResult(body);
-      toast.push(body.message, body.verdict === "public" ? "success" : "warning");
+      toast.push(
+        body.message,
+        body.verdict === "public" ? "success" : "warning",
+      );
     } catch (error) {
       toast.push(error.message, "error");
     } finally {
@@ -112,11 +137,17 @@ export default function AccessPanel({ onFound }) {
         label: image.label.trim() || null,
       });
       if (body.matched) {
-        toast.push(`Match found (${body.match.confidence.toFixed(1)}%) — open Matches to verify it.`, "error");
+        toast.push(
+          `Match found (${body.match.confidence.toFixed(1)}%) — open Matches to verify it.`,
+          "error",
+        );
         setImage({ url: "", pageUrl: "", label: "" });
         if (onFound) onFound();
       } else {
-        toast.push("No match in that image against your vault photos.", "success");
+        toast.push(
+          "No match in that image against your vault photos.",
+          "success",
+        );
       }
     } catch (error) {
       toast.push(error.message, "error");
@@ -133,7 +164,7 @@ export default function AccessPanel({ onFound }) {
         value
           ? "Scans will use your own local browser session."
           : "Scans will run anonymously again.",
-        "success"
+        "success",
       );
     } catch (error) {
       toast.push(error.message, "error");
@@ -144,13 +175,15 @@ export default function AccessPanel({ onFound }) {
     event.preventDefault();
     setSavingCookies(true);
     try {
-      const body = await api.put("/api/session/cookies", { path: cookiePath.trim() });
+      const body = await api.put("/api/session/cookies", {
+        path: cookiePath.trim(),
+      });
       setSession(body.session);
       toast.push(
         cookiePath.trim()
           ? "Cookies file linked — scans will use your own session."
           : "Cookies file cleared.",
-        "success"
+        "success",
       );
     } catch (error) {
       toast.push(error.message, "error");
@@ -166,7 +199,10 @@ export default function AccessPanel({ onFound }) {
         url: probeUrl.trim() || "https://www.instagram.com/accounts/login/",
       });
       setSession(body.session);
-      toast.push("Login window closed — your session stays on this computer.", "success");
+      toast.push(
+        "Login window closed — your session stays on this computer.",
+        "success",
+      );
     } catch (error) {
       toast.push(error.message, "error");
     } finally {
@@ -174,26 +210,48 @@ export default function AccessPanel({ onFound }) {
     }
   };
 
-  const forgetSession = async () => {
+  const resetSession = async () => {
+    if (!confirmingReset) {
+      setConfirmingReset(true);
+      return;
+    }
+    setConfirmingReset(false);
+    setResetting(true);
     try {
       const body = await api.delete("/api/session");
       setSession(body.session);
-      toast.push(body.cleared ? "Saved session deleted from this computer." : "No saved session to delete.", "success");
+      setCookiePath("");
+      toast.push(
+        body.cleared
+          ? "Session reset — saved login deleted. Scans are public-only again."
+          : "Nothing was saved, so scans are already public-only.",
+        "success",
+      );
     } catch (error) {
       toast.push(error.message, "error");
+    } finally {
+      setResetting(false);
     }
   };
+
+  const hasSavedSession = Boolean(
+    session?.profile_exists ||
+    session?.cookies_file ||
+    session?.use_own_session,
+  );
 
   return (
     <div className="space-y-4">
       <div className="grid gap-4 lg:grid-cols-2">
         <Card className="p-5">
           <h3 className="flex items-center gap-2 text-lg text-ink">
-            <Icon name="globe" className="size-4 text-brand" /> Check access before you scan
+            <Icon name="globe" className="size-4 text-brand" /> Check access
+            before you scan
           </h3>
           <p className="mt-1 text-sm leading-snug text-ink-soft">
-            Social sites decide what an anonymous visitor may see. This tells you exactly what KidGuard can reach for a
-            URL — and what it cannot — without downloading a single photo.
+            Social sites decide what an anonymous visitor may see. This tells
+            you exactly what KidGuard can reach for a URL — and what it cannot —
+            without downloading a single photo.
           </p>
           <form className="mt-3 space-y-3" onSubmit={runProbe}>
             <Field label="Public profile, page or post URL" htmlFor="probe-url">
@@ -205,7 +263,13 @@ export default function AccessPanel({ onFound }) {
                 onChange={(event) => setProbeUrl(event.target.value)}
               />
             </Field>
-            <Button type="submit" variant="secondary" icon="search" className="w-full" disabled={probing}>
+            <Button
+              type="submit"
+              variant="secondary"
+              icon="search"
+              className="w-full"
+              disabled={probing}
+            >
               {probing ? (
                 <span className="inline-flex items-center gap-2">
                   <Spinner className="size-3.5" /> Asking the site…
@@ -220,32 +284,57 @@ export default function AccessPanel({ onFound }) {
 
         <Card className="p-5">
           <h3 className="flex items-center gap-2 text-lg text-ink">
-            <Icon name="image" className="size-4 text-brand" /> Check one image you already found
+            <Icon name="image" className="size-4 text-brand" /> Check one image
+            you already found
           </h3>
           <p className="mt-1 text-sm leading-snug text-ink-soft">
-            For feeds KidGuard cannot reach (private groups, friends-only timelines): open the post in your own browser,
-            right-click the photo, copy its image address, and paste it here. Only the comparison happens locally.
+            For feeds KidGuard cannot reach (private groups, friends-only
+            timelines): open the post in your own browser, right-click the
+            photo, copy its image address, and paste it here. Only the
+            comparison happens locally.
           </p>
           <form className="mt-3 space-y-3" onSubmit={checkImage}>
-            <Field label="Image address (ends in .jpg/.png/…)" htmlFor="manual-image">
+            <Field
+              label="Image address (ends in .jpg/.png/…)"
+              htmlFor="manual-image"
+            >
               <input
                 id="manual-image"
                 className={inputClass}
                 placeholder="https://scontent…/photo.jpg"
                 value={image.url}
-                onChange={(event) => setImage((current) => ({ ...current, url: event.target.value }))}
+                onChange={(event) =>
+                  setImage((current) => ({
+                    ...current,
+                    url: event.target.value,
+                  }))
+                }
               />
             </Field>
-            <Field label="Page where you saw it (optional)" htmlFor="manual-page">
+            <Field
+              label="Page where you saw it (optional)"
+              htmlFor="manual-page"
+            >
               <input
                 id="manual-page"
                 className={inputClass}
                 placeholder="https://www.facebook.com/photo/?fbid=…"
                 value={image.pageUrl}
-                onChange={(event) => setImage((current) => ({ ...current, pageUrl: event.target.value }))}
+                onChange={(event) =>
+                  setImage((current) => ({
+                    ...current,
+                    pageUrl: event.target.value,
+                  }))
+                }
               />
             </Field>
-            <Button type="submit" variant="secondary" icon="shield" className="w-full" disabled={checkingImage}>
+            <Button
+              type="submit"
+              variant="secondary"
+              icon="shield"
+              className="w-full"
+              disabled={checkingImage}
+            >
               {checkingImage ? (
                 <span className="inline-flex items-center gap-2">
                   <Spinner className="size-3.5" /> Comparing locally…
@@ -258,37 +347,77 @@ export default function AccessPanel({ onFound }) {
         </Card>
       </div>
 
-      <Card className="p-5">
+      <Card className="p-5" id="session">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="max-w-xl">
             <h3 className="flex items-center gap-2 text-lg text-ink">
-              <Icon name="lock" className="size-4 text-brand" /> Your own login, kept on this computer (optional)
+              <Icon name="globe" className="size-4 text-brand" /> Public
+              scanning first, a login only if a page needs it
             </h3>
             <p className="mt-1 text-sm leading-snug text-ink-soft">
-              Instagram, X and friends-only Facebook timelines only render for a logged-in visitor. Sign in yourself in a
-              local browser window — the session cookies stay in <code className="text-ink">data/browser_profile</code> on
-              this machine and are never sent anywhere else.
+              Public content needs no account: scans read exactly what a
+              stranger sees, and that is the default. A login is{" "}
+              <strong>optional</strong> and only helps when a public page still
+              hides photos from logged-out visitors — friends-only Facebook
+              timelines, Instagram profile grids, X. It is a browser session on
+              this computer, not a KidGuard account, and it is never uploaded.
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <Badge
+                tone={hasSavedSession ? "brand" : "good"}
+                icon={hasSavedSession ? "user" : "globe"}
+              >
+                {hasSavedSession
+                  ? "Your saved session is in use"
+                  : "Public only — no login needed"}
+              </Badge>
+              <Switch
+                checked={Boolean(session?.use_own_session)}
+                onChange={toggleOwnSession}
+                label="Also use my saved session"
+              />
+            </div>
+          </div>
+          <div className="flex w-full flex-col items-stretch gap-1.5 sm:w-auto sm:min-w-[15rem]">
+            <Button
+              variant={confirmingReset ? "danger" : "secondary"}
+              icon="trash"
+              onClick={resetSession}
+              disabled={resetting}
+              title="Deletes the saved login and cookie copy from this computer, and switches scans back to public-only."
+            >
+              {resetting
+                ? "Resetting…"
+                : confirmingReset
+                  ? "Click again to delete it"
+                  : "Reset session"}
+            </Button>
+            <p className="text-center text-[11px] leading-snug text-ink-faint">
+              {confirmingReset
+                ? "This deletes the saved login and its cookie copy. Nothing else is touched."
+                : "Forgets any saved login. Scans fall back to public content."}
             </p>
           </div>
-          <Switch
-            checked={Boolean(session?.use_own_session)}
-            onChange={toggleOwnSession}
-            label="Use my own session for scans"
-          />
         </div>
 
         <div className="mt-4 grid gap-3 md:grid-cols-2">
           <div className="rounded-xl border border-line-soft bg-paper px-3 py-3">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-faint">Option 1 — sign in once</p>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
+              Optional A — sign in once in a local window
+            </p>
             <p className="mt-1 text-xs leading-snug text-ink-soft">
-              Opens a visible Chromium window on this desktop. Log in, close the window, and future scans reuse it.
+              Opens a visible Chromium window on this desktop. Log in, close the
+              window, and future scans reuse it.
             </p>
             <div className="mt-2 flex flex-wrap gap-2">
-              <Button size="sm" variant="secondary" icon="external" onClick={openLoginWindow} disabled={openingLogin}>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon="external"
+                onClick={openLoginWindow}
+                disabled={openingLogin}
+              >
                 {openingLogin ? "Window open…" : "Open login window"}
-              </Button>
-              <Button size="sm" variant="ghost" icon="trash" onClick={forgetSession}>
-                Forget session
               </Button>
             </div>
             <p className="mt-2 text-[11px] text-ink-faint">
@@ -298,12 +427,16 @@ export default function AccessPanel({ onFound }) {
             </p>
           </div>
 
-          <form className="rounded-xl border border-line-soft bg-paper px-3 py-3" onSubmit={saveCookies}>
+          <form
+            className="rounded-xl border border-line-soft bg-paper px-3 py-3"
+            onSubmit={saveCookies}
+          >
             <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
-              Option 2 — reuse your browser export
+              Optional B — reuse a cookies.txt export
             </p>
             <p className="mt-1 text-xs leading-snug text-ink-soft">
-              Point at a Netscape <code className="text-ink">cookies.txt</code> exported from the browser you already use.
+              Point at a Netscape <code className="text-ink">cookies.txt</code>{" "}
+              exported from the browser you already use.
             </p>
             <div className="mt-2 flex gap-2">
               <input
@@ -312,7 +445,12 @@ export default function AccessPanel({ onFound }) {
                 value={cookiePath}
                 onChange={(event) => setCookiePath(event.target.value)}
               />
-              <Button size="sm" variant="secondary" type="submit" disabled={savingCookies}>
+              <Button
+                size="sm"
+                variant="secondary"
+                type="submit"
+                disabled={savingCookies}
+              >
                 Link file
               </Button>
             </div>

@@ -50,6 +50,7 @@ export default function ScanRunner({
   const [starting, setStarting] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
+  const [session, setSession] = useState(null);
   const [oneOff, setOneOff] = useState({ label: "", url: "" });
   const previousRunning = useRef(false);
   const logRef = useRef(null);
@@ -82,6 +83,13 @@ export default function ScanRunner({
       if (timer) window.clearTimeout(timer);
     };
   }, [onScanFinished]);
+
+  useEffect(() => {
+    api
+      .get("/api/session")
+      .then(setSession)
+      .catch(() => setSession(null));
+  }, []);
 
   useEffect(() => {
     api
@@ -118,6 +126,21 @@ export default function ScanRunner({
       previousRunning.current = false;
     } finally {
       setStarting(false);
+    }
+  };
+
+  const resetSession = async () => {
+    try {
+      const body = await api.delete("/api/session");
+      setSession(body.session);
+      toast.push(
+        body.cleared
+          ? "Session reset — saved login deleted. Scans are public-only again."
+          : "Nothing was saved, so scans are already public-only.",
+        "success",
+      );
+    } catch (error) {
+      toast.push(error.message, "error");
     }
   };
 
@@ -163,6 +186,11 @@ export default function ScanRunner({
   };
 
   const faceEngine = health?.engine?.face;
+  const sessionActive = Boolean(
+    session?.use_own_session ||
+    session?.cookies_file ||
+    session?.profile_exists,
+  );
   const pagesTotal = status?.pages_total || 0;
   const progress = pagesTotal
     ? Math.min(100, Math.round(((status?.pages_done || 0) / pagesTotal) * 100))
@@ -210,7 +238,22 @@ export default function ScanRunner({
                 : ""}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge
+              tone={sessionActive ? "brand" : "good"}
+              icon={sessionActive ? "user" : "globe"}
+            >
+              {sessionActive ? "Using your saved session" : "Public only"}
+            </Badge>
+            <Button
+              variant="ghost"
+              size="sm"
+              icon="trash"
+              onClick={resetSession}
+              title="Deletes the saved login from this computer and scans public content again."
+            >
+              Reset session
+            </Button>
             {running ? (
               <Button variant="danger" icon="stop" onClick={stopScan}>
                 Stop scan
@@ -519,9 +562,9 @@ export default function ScanRunner({
                   <p className="mt-1 text-xs leading-snug text-ink-soft">
                     Reads the profile the way the site's own app does, so a scan
                     reaches far past the first screen. Works anonymously on
-                    TikTok, Pinterest and Reddit; Instagram and Facebook need
-                    your own session. Each scan continues where the last one
-                    stopped.
+                    TikTok, Pinterest and Reddit; Instagram and Facebook need an
+                    optional login you already have. Each scan continues where
+                    the last one stopped.
                   </p>
                 </div>
                 <Switch

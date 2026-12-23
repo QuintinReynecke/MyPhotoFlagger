@@ -320,8 +320,8 @@ def _walk_gallery_dl(
                 needs_session=True,
                 note=(
                     f"Your saved {platforms.PLATFORMS[platform_key].name} session "
-                    "is not signed in (or has expired). Sign in again in the "
-                    "Session tab to walk the whole feed."
+                    "is not signed in (or has expired). Sign in again under "
+                    "'Public scanning first' on the Scan tab to walk the whole feed."
                 ),
             )
         return WalkResult(
@@ -332,7 +332,8 @@ def _walk_gallery_dl(
             needs_session=True,
             note=(
                 f"{platforms.PLATFORMS[platform_key].name} returned no posts for "
-                "this address — check the link, or sign in with your own session."
+                "this address — check the link, or use an optional login you "
+                "already have."
             ),
         )
     items = [
