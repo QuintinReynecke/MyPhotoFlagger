@@ -272,3 +272,79 @@ def test_find_match_by_image_ignores_rotating_cdn_tokens():
         )
         is None
     )
+
+
+def test_vault_index_exposes_crop_hashes_and_visual_vectors():
+    photo = database.add_vault_photo(
+        filename="ref.jpg",
+        rel_path=f"vault/ref_{uuid.uuid4().hex[:8]}.jpg",
+        phash="0000000000000abc",
+        width=100,
+        height=100,
+        byte_size=1234,
+        faces=[],
+        hashes={"original": 0xABC, "crop92": 0xABD, "crop84": 0xABE},
+    )
+    vector = np.arange(384, dtype="float32")
+    database.set_visual_embeddings(photo["id"], [("original", vector)])
+
+    index = database.vault_index()
+    assert sorted(index[0]["phashes"]) == [0xABC, 0xABD, 0xABE]
+    assert len(index[0]["visual_vectors"]) == 1
+    assert index[0]["visual_vectors"][0]["variant"] == "original"
+    assert np.allclose(index[0]["visual_vectors"][0]["vector"], vector)
+
+    assert database.photos_missing_hashes() == []
+    assert database.photos_missing_visual_vectors() == []
+
+    # Re-indexing replaces, never duplicates.
+    database.set_visual_embeddings(photo["id"], [("original", vector)])
+    assert len(database.vault_index()[0]["visual_vectors"]) == 1
+
+    database.delete_vault_photo(photo["id"])
+    assert database.vault_index() == []
+
+
+def test_visual_lead_settings_are_clamped():
+    settings = database.update_settings(
+        {"visual_similarity_threshold": 0.1, "use_visual_leads": True}
+    )
+    assert settings["visual_similarity_threshold"] == 0.60
+    assert settings["use_visual_leads"] is True
+
+    settings = database.update_settings({"visual_similarity_threshold": 2})
+    assert settings["visual_similarity_threshold"] == 0.95
+
+
+def test_source_health_flags_a_site_that_stopped_returning_images():
+    for _ in range(2):
+        database.record_source_outcome("instagram", images=0, walls=False, tiers={})
+    health = {row["platform"]: row for row in database.source_health()}
+    assert health["instagram"]["status"] == "warning"
+    assert "layout may have changed" in health["instagram"]["hint"]
+
+    database.record_source_outcome(
+        "instagram", images=4, walls=False, tiers={"embed": 4}
+    )
+    health = {row["platform"]: row for row in database.source_health()}
+    assert health["instagram"]["status"] == "ok"
+    assert health["instagram"]["consecutive_empty"] == 0
+    assert health["instagram"]["last_success_at"]
+
+
+def test_blocked_source_is_reported_separately():
+    database.record_source_outcome("facebook", images=0, walls=True, tiers={})
+    health = {row["platform"]: row for row in database.source_health()}
+    assert health["facebook"]["status"] == "blocked"
+    assert "own browser session" in health["facebook"]["hint"]
+
+
+def test_tier_ranking_promotes_working_tiers_over_failing_ones():
+    for _ in range(3):
+        database.record_source_outcome(
+            "tiktok", images=0, walls=False, tiers={"public": 0, "embed": 0}
+        )
+    database.record_source_outcome("tiktok", images=5, walls=False, tiers={"json": 5})
+    ranking = database.tier_ranking("tiktok")
+    assert ranking[0] == "json"
+    assert ranking[-1] in {"public", "embed"}

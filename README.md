@@ -129,9 +129,11 @@ or run just that page with **Scan now**.
   `cookies.txt`) so logged-out walls stop hiding public photos.
 - The activity log streams progress live: pages opened, images checked, matches, rejected
   look-alikes and login walls.
-- **Run engine self-test** validates pHash, facial recognition, the hash-coincidence guard,
-  end-to-end decision logic and local-only storage.
 - **Match sensitivity** sliders (saved automatically) tune the facial and edited-photo thresholds.
+- **Accuracy packs** optionally add a 24 MB visual model (and a sharper face model) — see
+  [§6](#6-how-matching-works). **Source health** shows which platforms still return images.
+- **Run engine self-test** also proves that a rotated, mirrored and trimmed copy is caught, and
+  exercises the visual pack when it is installed.
 
 **Matches (Step 4)** — the verification table. Every row shows *who* (account/domain/watchlist
 label, platform and how it was captured), *where* (page title, clickable page and image URLs,
@@ -164,7 +166,7 @@ Each platform gets its own plan, because each one hides public content different
 | Reddit | `old.reddit.com` and the public `.json` listing | post images and previews |
 | Anything else | the URL itself | `<img>`, CSS backgrounds, `og:image`, `twitter:image`, `image_src` |
 
-Three things make this work in practice:
+Four things make this work in practice:
 
 1. **Check access first.** The Scan tab has *Check access before you scan*: it opens the URL with
    the platform's plan and reports, without downloading photos, how many images an anonymous
@@ -178,6 +180,13 @@ Three things make this work in practice:
    friends-only posts), open the post in your normal browser, copy the image address, paste it into
    *Check one image you already found* — KidGuard downloads that single image, runs the same pHash
    and face comparison, and files the finding with the page URL you supply.
+
+4. **The adapters learn.** Every scan records which entry point (public page, plugin, embed, JSON…)
+   actually returned images for that platform, and the next scan tries those first. A source that
+   keeps coming back empty is listed under *Source health* in the Scan tab with a plain-language
+   hint, so a silent redesign shows up as a warning instead of a quiet gap in coverage. Adapters also
+   no longer depend on one remembered class name or JSON key: `srcset`, CSS background images,
+   JSON-LD galleries and any image-looking URL in a JSON payload are all harvested.
 
 Every finding records the platform and *how* it was captured (`public page`, `public plugin`,
 `public embed`, `pasted image link`, …), so the report says exactly where the evidence came from.
@@ -199,11 +208,13 @@ activity log keeps only the real error markers (`invalid`, `suspicious`, `not fo
 ## 6. How matching works
 
 ```
-vault photo ─┬─ 64-bit pHash ──────────────┐
-             └─ face crop → 512-d embedding ┤
-                                            ▼
-scanned image ─┬─ pHash  (Hamming distance ≤ threshold → exact/edited copy)
-               └─ faces  (cosine similarity ≥ threshold → facial match)
+vault photo ─┬─ 64-bit pHash  + rotations/crops ┐
+             ├─ face crop → 512-d embedding    ┤
+             └─ DINOv2 → 384-d visual vector   ┤   (optional pack)
+                                               ▼
+scanned image ─┬─ pHash, best of its own rotations (≤ threshold → exact/edited copy)
+               ├─ faces (cosine ≥ threshold → facial match)
+               └─ DINOv2 vector (cosine ≥ lead threshold → visual lead)
 ```
 
 1. **pHash** — a 64-bit perceptual hash. Hamming distance `0` is the same image; a small distance
@@ -218,12 +229,51 @@ scanned image ─┬─ pHash  (Hamming distance ≤ threshold → exact/edited 
    and logged. This is what keeps layout look-alikes from flooding the list.
 4. **Facial-only cross-check** — a hash hit on a face-heavy reference must also pass the facial
    check, again to prevent false "identical" flags.
-5. **Deduplication** — re-scanning the same page does not create duplicate rows for the same
+5. **Framing hashes** — vault photos are also hashed rotated 90°/180° and mirrored, and trimmed by
+   4% and 8%, and scanned images are hashed in their own four orientations. A repost that someone
+   rotated in their gallery or trimmed before uploading still matches, and the UI says which change
+   it survived.
+6. **Visual leads (optional pack)** — if you install the 24 MB DINOv2-small pack, composition is
+   compared too. This is the only thing that can catch a heavy crop, a screenshot of a screen, or a
+   photo where the face is covered by a sticker — the cases where hashing and face matching both
+   fail. Such a finding is labelled **Visual lead**, never auto-confirmed, and always needs your eye.
+7. **Deduplication** — re-scanning the same page does not create duplicate rows for the same
    photo + image URL; dismissed findings are skipped entirely. The same image on a *different*
    page is kept as a separate finding, because where it appears matters.
 
 Every image that does **not** match is deleted immediately from the temporary scan cache; only
 findings keep a copy, plus one screenshot per matched page.
+
+### Optional accuracy packs (still 100% local)
+
+The Scan tab has a card called *Accuracy packs*. Both packs are optional, downloaded once, and
+verified against a pinned SHA-256 checksum before use; nothing else ever leaves the machine.
+
+| Pack | Size | What it adds |
+| --- | --- | --- |
+| Visual similarity (DINOv2-small, ONNX, Apache-2.0) | 24 MB | Composition embeddings, so heavy crops, screenshots and covered faces surface as *Visual lead*s |
+| Sharper faces (InsightFace `buffalo_l`, MIT) | 326 MB | A larger face model for better facial matching at a slower speed per photo |
+
+After installing the visual pack, vault photos are automatically re-indexed (the log line says how
+many). Its lead threshold is adjustable in the same card (70–95%, default 80%): higher is stricter.
+
+### Keeping coverage working when sites change
+
+Social sites change their markup several times a year. KidGuard is built for that:
+
+- **Adaptive extraction** — every platform extractor is followed by a layout-independent net
+  (`srcset`, `<picture>`, inline CSS backgrounds, JSON-LD, any image-looking URL inside a JSON
+  blob, escaped `\/` links). A redesign that still serves photos still yields photos.
+- **Learned scan order** — the tiers that recently returned images for a platform are tried first;
+  tiers that keep coming back empty move behind their alternatives.
+- **Source health** — the Scan tab lists each platform with pages scanned, images checked and last
+  contact. Two empty scans in a row are flagged: “layout may have changed — paste an image link, or
+  enable your own session”. Login walls are reported separately.
+- **Opt-in live probe** — `pytest -m live` visits one real public page per platform from your
+  machine and fails if a source stopped returning images, which is your early warning after a
+  platform update. It is excluded from the default test run because it needs the internet.
+- **Three ways to reach any photo** — public page plan, your own local session, and the manual
+  “paste an image link” check. If one path breaks, the others still work that day.
 
 ## 7. Evidence files and the export bundle
 
@@ -326,6 +376,10 @@ about 40 seconds and need `playwright install chromium` to have been run once.
 | `GET` | `/api/matches/{id}/evidence?kind=reference\|matched\|screenshot\|bundle` | Evidence files; `bundle` requires `verified` (409 otherwise). |
 | `GET` | `/api/matches/{id}/report` | Plain-text report + metadata JSON. |
 | `POST` | `/api/test-pipeline` | Run the in-app engine self-test. |
+| `GET` | `/api/models` | Optional accuracy packs, install state and current lead threshold. |
+| `POST` | `/api/models/{key}/install` | Download + checksum-verify a pack, then re-index the vault. |
+| `DELETE` | `/api/models/{key}` | Remove a pack from this computer. |
+| `GET` | `/api/sources` | Per-platform coverage health (images returned, empty scans, walls). |
 | `GET` | `/api/platforms` | Supported platforms, coverage notes, session status. |
 | `POST` | `/api/platforms/probe` | `{"url": …}` → what an anonymous visitor can reach (no photos stored). |
 | `POST` | `/api/scans/image` | `{"url", "page_url"?, "label"?}` → check a single pasted image URL. |

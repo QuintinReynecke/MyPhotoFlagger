@@ -67,6 +67,7 @@ def build_metadata(match: dict[str, Any]) -> dict[str, Any]:
             "confidence_percent": match.get("confidence"),
             "perceptual_hash_distance_out_of_64": match.get("phash_distance"),
             "face_similarity": match.get("face_similarity"),
+            "visual_similarity": match.get("visual_similarity"),
             "explanation": match.get("reason"),
         },
         "review": {
@@ -102,6 +103,14 @@ def _captured_via(match: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _score(value: Any) -> str:
+    if value is None:
+        return "not used for this match"
+    if isinstance(value, (int, float)):
+        return f"{value:.4f}"
+    return str(value)
+
+
 def build_report(match: dict[str, Any]) -> str:
     metadata = build_metadata(match)
     found = metadata["found_at"]
@@ -134,7 +143,8 @@ def build_report(match: dict[str, Any]) -> str:
             f"  Match type ........ {analysis['type']}",
             f"  Confidence ........ {analysis['confidence_percent']}%",
             f"  pHash distance .... {analysis['perceptual_hash_distance_out_of_64']} / 64 bits",
-            f"  Face similarity ... {analysis['face_similarity']}",
+            f"  Face similarity ... {_score(analysis['face_similarity'])}",
+            f"  Visual similarity . {_score(analysis.get('visual_similarity'))}",
             f"  Explanation ....... {analysis['explanation']}",
             "",
             "REFERENCE PHOTO",

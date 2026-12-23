@@ -212,3 +212,51 @@ def test_account_name_falls_back_to_the_profile_in_the_url():
     )
     assert platforms.generic_account_name("Facebook") is True
     assert platforms.generic_account_name("Little Sprouts Daycare") is False
+
+
+def test_adaptive_net_finds_images_without_known_markup():
+    """A site redesign keeps working: nothing here uses a remembered class name."""
+    html = """
+    <html><head><title>Album</title></head><body>
+      <picture>
+        <source srcset="https://cdn.example.com/photos/a-800.webp 800w,
+                        https://cdn.example.com/photos/a-1600.webp 1600w">
+      </picture>
+      <div class="hero" style="background-image:url('https://cdn.example.com/photos/b.jpg')"></div>
+      <script type="application/ld+json">
+        {"@type": "ImageGallery", "image": [{"url": "https://cdn.example.com/photos/c.jpg"}]}
+      </script>
+      <script>
+        window.__STATE__ = {"renamedKey": "https:\\/\\/cdn.example.com\\/photos\\/d.jpg"};
+      </script>
+    </body></html>
+    """
+    urls = platforms.extract_html("web", html)
+    for expected in ("a-800.webp", "b.jpg", "c.jpg", "d.jpg"):
+        assert any(expected in url for url in urls), expected
+
+
+def test_adaptive_net_ignores_asset_noise_and_templates():
+    html = """
+    <img src="https://static.xx.fbcdn.net/rsrc.php/v3/logo.png">
+    <script>const tpl = "https://cdn.example.com/photos/{id}.jpg";</script>
+    """
+    assert platforms.extract_html("facebook", html) == []
+
+
+def test_json_extraction_survives_renamed_keys():
+    payload = {"data": [{"whateverTheyCallItNow": "https://cdn.example.com/x/1.jpg"}]}
+    assert platforms.extract_json("instagram", payload) == [
+        "https://cdn.example.com/x/1.jpg"
+    ]
+
+
+def test_proven_tiers_move_to_the_front():
+    url = "https://www.reddit.com/r/pics/comments/abc/title/"
+    default = platforms.plan(url)
+    assert default[0].tier == "public"
+
+    ranked = platforms.plan(url, ranking=["json", "public"])
+    assert next(attempt.tier for attempt in ranked) == "json"
+    assert {attempt.url for attempt in ranked} == {attempt.url for attempt in default}
+    assert len(ranked) == len(default)

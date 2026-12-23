@@ -168,6 +168,80 @@ def _looks_like_image_url(value: str) -> bool:
     return bool(_IMAGE_HOST_HINT.search(value))
 
 
+_SRCSET_RE = re.compile(r"""srcset\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
+_CSS_URL_RE = re.compile(
+    r"""url\(\s*["']?(https?://[^)"']+)["']?\s*\)""", re.IGNORECASE
+)
+_JSONLD_RE = re.compile(
+    r"""<script[^>]+type=["']application/ld\+json["'][^>]*>(.*?)</script>""",
+    re.IGNORECASE | re.DOTALL,
+)
+_RAW_URL_RE = re.compile(r"https?:(?:\\/\\/|//)[^\"'\\\s<>]{8,600}")
+
+
+def _srcset_urls(html: str) -> list[str]:
+    """<img srcset> / <source srcset>: the 2x entry is the one worth checking."""
+    urls: list[str] = []
+    for match in _SRCSET_RE.finditer(html):
+        entries = [part.strip() for part in match.group(1).split(",")]
+        best = ""
+        for entry in entries:
+            candidate = entry.split(" ")[0]
+            if candidate.startswith("http"):
+                best = candidate if not best else best
+        if best:
+            urls.append(best)
+    return urls
+
+
+def _css_background_urls(html: str) -> list[str]:
+    return [match.group(1) for match in _CSS_URL_RE.finditer(html)]
+
+
+def _jsonld_images(html: str) -> list[str]:
+    urls: list[str] = []
+    for match in _JSONLD_RE.finditer(html):
+        try:
+            payload = json.loads(match.group(1))
+        except (json.JSONDecodeError, TypeError):
+            continue
+        for key, value in _walk(payload):
+            if key.lower() not in {"image", "thumbnailurl", "contenturl"}:
+                continue
+            values = value if isinstance(value, list) else [value]
+            for item in values:
+                if isinstance(item, dict):
+                    item = item.get("url") or item.get("contentUrl") or ""
+                if isinstance(item, str):
+                    candidate = _unescape(item)
+                    if _looks_like_image_url(candidate):
+                        urls.append(candidate)
+    return urls
+
+
+def _adaptive_images(html: str) -> list[str]:
+    """A net that catches images even when a site renames its own markup.
+
+    Nothing here depends on a specific layout or JSON key, so a redesign that
+    keeps serving pictures still yields pictures.
+    """
+    urls = _srcset_urls(html)
+    urls.extend(_css_background_urls(html))
+    urls.extend(_jsonld_images(html))
+    for source in (html, _unescape(html)):
+        for match in _RAW_URL_RE.finditer(source):
+            candidate = _unescape(match.group(0))
+            if _looks_like_image_url(candidate):
+                urls.append(candidate)
+    return [
+        url
+        for url in _dedupe(urls)
+        if not any(noise in url for noise in _ASSET_NOISE)
+        and "{" not in url
+        and "}" not in url
+    ]
+
+
 def _json_images(payload: object, keys: tuple[str, ...] | None = None) -> list[str]:
     """Collect image-looking URLs from a decoded JSON document."""
     wanted = {key.lower() for key in keys} if keys is not None else _IMAGE_KEYS
@@ -269,7 +343,7 @@ def _twitter_html(html: str) -> list[str]:
 
 
 def _generic_html(html: str) -> list[str]:
-    return _dedupe(_meta_images(html))
+    return _dedupe(_meta_images(html) + _adaptive_images(html))
 
 
 _EXTRACTORS: dict[str, Callable[[str], list[str]]] = {
@@ -285,9 +359,26 @@ _EXTRACTORS: dict[str, Callable[[str], list[str]]] = {
 
 
 def extract_html(platform_key: str, html: str) -> list[str]:
-    """Image URLs embedded in a fetched page (JSON blobs, CDN links, meta tags)."""
+    """Image URLs embedded in a fetched page (JSON blobs, CDN links, meta tags).
+
+    The platform-specific extractor runs first because its results are the most
+    precise; the adaptive net follows so a renamed key or a new embed layout
+    still produces image URLs instead of silence.
+    """
     extractor = _EXTRACTORS.get(platform_key, _generic_html)
-    return extractor(html)
+    return _dedupe(extractor(html) + _adaptive_images(html))
+
+
+def _json_images_anywhere(payload: object) -> list[str]:
+    """Every image-looking string in a JSON document, whatever the key is."""
+    found: list[str] = []
+    for _key, value in _walk(payload):
+        if not isinstance(value, str) or len(value) > 2000:
+            continue
+        candidate = _unescape(value)
+        if _looks_like_image_url(candidate):
+            found.append(candidate)
+    return found
 
 
 _NAME_PATTERNS = (
@@ -640,10 +731,24 @@ def detect(url: str) -> Platform:
     return PLATFORMS["web"]
 
 
-def plan(url: str) -> list[Attempt]:
-    """Ordered public entry points to try for ``url``."""
+def plan(url: str, ranking: list[str] | None = None) -> list[Attempt]:
+    """Ordered public entry points to try for ``url``.
+
+    ``ranking`` holds the tiers that recently worked for this platform, so a
+    scan follows the entry points that actually return images today instead of
+    the ones that worked when the adapter was written.
+    """
     platform = detect(url)
     attempts = platform.plan(url)
+    if ranking:
+        order = {tier: index for index, tier in enumerate(ranking)}
+        attempts = [
+            attempt
+            for _, attempt in sorted(
+                enumerate(attempts),
+                key=lambda pair: (order.get(pair[1].tier, len(order)), pair[0]),
+            )
+        ]
     seen: set[str] = set()
     unique: list[Attempt] = []
     for attempt in attempts:
@@ -671,8 +776,8 @@ def extract_json(platform_key: str, payload: object) -> list[str]:
     elif platform_key == "instagram":
         urls = _json_images(payload, keys=("url", "display_url", "src"))
     else:
-        urls = _json_images(payload)
-    return _dedupe(urls)
+        urls = _json_images_anywhere(payload)
+    return _dedupe(urls + _json_images_anywhere(payload))
 
 
 def image_from_url(url: str) -> bool:

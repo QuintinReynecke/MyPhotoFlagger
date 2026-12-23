@@ -391,3 +391,31 @@ def test_spa_fallback_explains_missing_build(client):
     else:
         assert response.status_code == 200
         assert "text/html" in response.headers["content-type"]
+
+
+def test_model_packs_endpoint_reports_install_state(client):
+    response = client.get("/api/models")
+    assert response.status_code == 200
+    body = response.json()
+    keys = {pack["key"] for pack in body["packs"]}
+    assert {"visual-leads", "accurate-faces"} <= keys
+    for pack in body["packs"]:
+        assert pack["license"]
+        assert pack["download_bytes"] > 0
+        assert isinstance(pack["installed"], bool)
+    assert isinstance(body["visual_available"], bool)
+    assert body["visual_similarity_threshold"] == pytest.approx(0.8, abs=1e-6)
+
+
+def test_unknown_model_pack_is_rejected(client):
+    assert client.post("/api/models/not-a-pack/install").status_code == 404
+    assert client.delete("/api/models/not-a-pack").status_code == 404
+
+
+def test_sources_endpoint_reports_coverage(client):
+    database.record_source_outcome("instagram", images=0, walls=False, tiers={})
+    database.record_source_outcome("instagram", images=0, walls=False, tiers={})
+    body = client.get("/api/sources").json()
+    by_platform = {row["platform"]: row for row in body["sources"]}
+    assert by_platform["instagram"]["status"] == "warning"
+    assert client.get("/api/health").json()["sources"]

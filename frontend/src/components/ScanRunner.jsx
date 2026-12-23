@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { api, formatDateTime, relativeTime } from "../api";
 import AccessPanel from "./AccessPanel";
+import AccuracyPanel from "./AccuracyPanel";
+import SourceHealth from "./SourceHealth";
 import {
   Badge,
   Button,
@@ -30,6 +32,7 @@ const LOG_TONE = {
 
 const TEST_STATUS = {
   pass: { tone: "good", icon: "check", label: "Passed" },
+  skip: { tone: "neutral", icon: "lock", label: "Optional" },
   warn: { tone: "amber", icon: "alert", label: "Needs attention" },
   fail: { tone: "alert", icon: "x", label: "Failed" },
 };
@@ -347,6 +350,10 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
       </div>
 
       <AccessPanel onFound={onMatchFound} />
+
+      <AccuracyPanel />
+
+      <SourceHealth refreshKey={status?.scan_id || 0} />
 
       <Card className="p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">

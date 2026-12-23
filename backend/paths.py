@@ -47,6 +47,10 @@ def bundle_dir() -> Path:
     return evidence_dir() / "bundles"
 
 
+def models_dir() -> Path:
+    return data_dir() / "models"
+
+
 def cache_dir() -> Path:
     return data_dir() / "cache"
 
@@ -75,6 +79,7 @@ def ensure_dirs() -> None:
         verified_evidence_dir(),
         bundle_dir(),
         thumb_cache_dir(),
+        models_dir(),
         tmp_scan_dir(),
         self_test_dir(),
     ):

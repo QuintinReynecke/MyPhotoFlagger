@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 import browser as browser_module
 import database
 import evidence
+import models
 import paths
 import platforms
 import probe as probe_module
@@ -228,12 +229,53 @@ class ScanManager:
 scan_manager = ScanManager()
 
 
+def backfill_vault_index() -> dict[str, int]:
+    """Give older vault photos crop hashes (and visual vectors once the pack is on)."""
+    added_hashes = 0
+    added_vectors = 0
+    for photo_id in database.photos_missing_hashes():
+        photo = database.get_vault_photo(photo_id)
+        source = paths.from_rel(photo["rel_path"]) if photo else None
+        if source is None or not source.exists():
+            continue
+        try:
+            image = vision_engine.load_image(source)
+        except Exception:
+            continue
+        database.set_vault_hashes(photo_id, vision_engine.hashes_with_crops(image))
+        added_hashes += 1
+    if models.visual_available():
+        for photo_id in database.photos_missing_visual_vectors():
+            photo = database.get_vault_photo(photo_id)
+            source = paths.from_rel(photo["rel_path"]) if photo else None
+            if source is None or not source.exists():
+                continue
+            try:
+                image = vision_engine.load_image(source)
+            except Exception:
+                continue
+            database.set_visual_embeddings(
+                photo_id, vision_engine.vault_visual_vectors(image)
+            )
+            added_vectors += 1
+    if added_hashes or added_vectors:
+        logger.info(
+            "Vault index backfilled: %d photo(s) with framing hashes, %d with visual vectors",
+            added_hashes,
+            added_vectors,
+        )
+    return {"hashes": added_hashes, "visual": added_vectors}
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     database.init_db()
     database.mark_interrupted_scans()
     threading.Thread(
         target=vision_engine.warm_up, name="kidguard-warmup", daemon=True
+    ).start()
+    threading.Thread(
+        target=backfill_vault_index, name="kidguard-backfill", daemon=True
     ).start()
     logger.info("KidGuard Local ready — data folder: %s", paths.data_dir())
     yield
@@ -292,6 +334,8 @@ class SettingsPatch(BaseModel):
     use_own_session: bool | None = None
     session_headful: bool | None = None
     session_cookies_file: str | None = None
+    use_visual_leads: bool | None = None
+    visual_similarity_threshold: float | None = None
 
 
 class UrlPayload(BaseModel):
@@ -349,7 +393,7 @@ def _ingest_photo(source: Path, original_name: str) -> dict[str, Any]:
     stored_name = f"{uuid.uuid4().hex[:10]}_{_safe_filename(original_name)}"
     stored_name = str(Path(stored_name).with_suffix(".jpg"))
     destination = paths.vault_dir() / stored_name
-    vision_engine.normalize_image(source, destination)
+    image = vision_engine.normalize_image(source, destination)
     analysis = vision_engine.analyze_image(destination, max_faces=10)
     record = database.add_vault_photo(
         filename=original_name,
@@ -366,7 +410,12 @@ def _ingest_photo(source: Path, original_name: str) -> dict[str, Any]:
             }
             for face in analysis.faces
         ],
+        hashes=vision_engine.hashes_with_crops(image),
     )
+    if models.visual_available():
+        database.set_visual_embeddings(
+            int(record["id"]), vision_engine.vault_visual_vectors(image)
+        )
     return {
         "added": True,
         "photo": record,
@@ -393,6 +442,52 @@ def _thumb_path(photo: dict[str, Any]) -> Path:
 # --------------------------------------------------------------------------- #
 # Health / settings / engine
 # --------------------------------------------------------------------------- #
+@app.get("/api/sources")
+def get_sources() -> dict[str, Any]:
+    """Coverage health per platform: which sources still return public images."""
+    return {"sources": database.source_health()}
+
+
+@app.get("/api/models")
+def list_models() -> dict[str, Any]:
+    settings = database.get_settings()
+    return {
+        "packs": models.all_statuses(),
+        "visual_available": models.visual_available(),
+        "visual_error": models.visual_error(),
+        "use_visual_leads": bool(settings.get("use_visual_leads")),
+        "visual_similarity_threshold": float(
+            settings.get("visual_similarity_threshold", 0.8)
+        ),
+        "face_model": settings.get("face_model") or vision_engine.FACE_MODEL_NAME,
+    }
+
+
+@app.post("/api/models/{key}/install")
+def install_model(key: str) -> dict[str, Any]:
+    if models.get(key) is None:
+        raise HTTPException(status_code=404, detail="Unknown model pack.")
+    if scan_manager.is_running():
+        raise HTTPException(
+            status_code=409, detail="Wait for the current scan to finish first."
+        )
+    try:
+        pack = models.install(key)
+    except Exception as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    rebuilt = {"hashes": 0, "visual": 0}
+    if key == models.VISUAL_PACK:
+        rebuilt = backfill_vault_index()
+    return {"pack": pack, "rebuilt": rebuilt}
+
+
+@app.delete("/api/models/{key}")
+def remove_model(key: str) -> dict[str, Any]:
+    if models.get(key) is None:
+        raise HTTPException(status_code=404, detail="Unknown model pack.")
+    return {"pack": models.remove(key)}
+
+
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     return {
@@ -402,6 +497,8 @@ def health() -> dict[str, Any]:
         "engine": vision_engine.engine_status(),
         "scan": {"running": scan_manager.is_running()},
         "platforms": len(platforms.PLATFORMS),
+        "visual_pack": models.visual_available(),
+        "sources": database.source_health(),
         "session": browser_module.session_status(database.get_settings()),
     }
 

@@ -7,7 +7,10 @@ React/Vite/Tailwind dashboard. Nothing may leave the machine: no cloud APIs, no 
 
 - `backend/main.py` — FastAPI app, `ScanManager` (thread + in-memory progress), SPA static serving.
 - `backend/database.py` — SQLite schema/CRUD (`data/kidguard.db`), settings, dedupe helpers.
-- `backend/vision_engine.py` — pHash + InsightFace `buffalo_s` embeddings + match decision rules.
+- `backend/vision_engine.py` — pHash (+ orientation/crop variants), InsightFace embeddings,
+  optional DINOv2 visual vectors, and the match decision rules.
+- `backend/models.py` — optional accuracy packs (registry, HTTPS + SHA-256 download, install/remove,
+  runtime face-model switch, lazy DINOv2 session).
 - `backend/scanner.py` — Playwright scan loop: scroll, collect `<img>`, download, match, evidence.
 - `backend/platforms.py` — per-platform scan plans + HTML/JSON image extraction (Facebook,
   Instagram, TikTok, X, Reddit, Pinterest, YouTube, generic web), login-wall signals, account hints.
@@ -32,7 +35,8 @@ React/Vite/Tailwind dashboard. Nothing may leave the machine: no cloud APIs, no 
 cd frontend && npm install && npm run build   # npm run dev proxies /api -> :8000
 
 # tests (~50 s because scanner tests drive real Chromium)
-.venv/bin/python -m pytest -q
+.venv/bin/python -m pytest -q          # live network probes are deselected
+.venv/bin/python -m pytest -m live     # opt-in: probes one real public page per platform
 
 # lint/format (config in pyproject.toml)
 .venv/bin/ruff check backend && .venv/bin/ruff format backend
@@ -40,8 +44,10 @@ cd frontend && npm install && npm run build   # npm run dev proxies /api -> :800
 
 ## Conventions and gotchas
 
-- **Never add network calls beyond the scanned page.** Model download (`~/.insightface/models`) is
-  the only non-scan outbound request and happens once.
+- **Never add network calls beyond the scanned page.** The only other outbound requests are the
+  opt-in accuracy packs (`models.install`: one HTTPS GET with a pinned SHA-256, stored in
+  `data/models/`) and InsightFace fetching `~/.insightface/models` on first use. Both happen once
+  and only when the parent clicks install.
 - **Match dedupe** is keyed on `(vault_photo_id, page_url)` plus a query-stripped image URL
   (`database.normalize_media_url`) because CDN tokens rotate — otherwise every re-scan of a TikTok
   or Facebook post duplicates the finding. Dismissed findings are skipped by `is_dismissed`.
@@ -58,8 +64,27 @@ cd frontend && npm install && npm run build   # npm run dev proxies /api -> :800
 - **Scan status is in memory.** After a restart `ScanManager.snapshot()` falls back to the last row
   in `scans` so the UI is not lying with "no scan has run yet".
 - Matching rules live in `vision_engine.match_analysis` (pHash Hamming ≤ threshold, cosine ≥
-  threshold, hash-coincidence guard, facial cross-check). Keep reasons human-readable — they are
-  shown verbatim in the UI and in `report.txt`.
+  threshold, hash-coincidence guard, facial cross-check, visual-lead fallback). Keep reasons
+  human-readable — they are shown verbatim in the UI and in `report.txt`. A `visual` match is a lead
+  only: it must never gain the same wording as a confirmed hash/face hit.
+- **Framing hashes.** `hashes_with_crops()` (vault side: original, rot90/180, mirror, mirror+rot90,
+  4%/8% trims) and `hashes_with_orientations()` (candidate side) are stored in `vault_hashes`; the
+  index carries them as `entry["phashes"]`. A distance of `0` on a non-original orientation is
+  reported as `edited`, not `exact`. Backfill for older vaults runs at startup
+  (`main.backfill_vault_index`).
+- **Visual vectors** live in `visual_embeddings` (variant + float32 blob) and reach the matcher as
+  `entry["visual_vectors"]` / `analysis.visual_embedding`. The scanner only computes a candidate
+  embedding as a last resort (`Scanner.visual_ready` + no hash/face hit), and `match_analysis`
+  consults it only when `settings["use_visual_leads"]` is on, so the ~70 ms/image cost is not paid
+  on images that already matched.
+- **Coverage must survive redesigns.** `platforms.extract_html` = platform extractor + an adaptive
+  net (`srcset`, `<picture>`, CSS `url()`, JSON-LD, any image-looking URL in HTML/JSON, escaped
+  `\/` links). Do not "fix" a broken adapter by adding another brittle class name: add a case to the
+  adaptive net instead.
+- **Scan order learns.** `database.record_source_outcome()` (per platform and per tier) feeds
+  `database.tier_ranking()` into `platforms.plan(url, ranking=...)`; `database.source_health()`
+  surfaces drift (`consecutive_empty >= 2`) and walls in the Scan tab. New adapters must keep
+  recording through `_scan_entry` so this stays honest.
 - Tests use per-test `KIDGUARD_DATA_DIR` (see `backend/tests/conftest.py`); the scanner tests start
   a real local HTTP server, so never stub Playwright.
 - Frontend is plain JS + Tailwind v4 (`@tailwindcss/vite`); no component library, icons come from

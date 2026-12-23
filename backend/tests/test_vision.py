@@ -1,9 +1,13 @@
 """Real-engine tests: no mocks, actual Pillow / InsightFace inference on CPU."""
 
+import pathlib
+
 import numpy as np
 import pytest
 import vision_engine
 from PIL import Image, ImageEnhance
+
+FIXTURES = pathlib.Path(__file__).parent / "fixtures"
 
 
 def _face_ready() -> bool:
@@ -276,3 +280,125 @@ def test_phash_confidence_curve():
     assert vision_engine.phash_similarity(0) == 100.0
     assert vision_engine.phash_similarity(10) == 84.4
     assert vision_engine.phash_similarity(64) == 0.0
+
+
+def _index_from(path, *, crops: bool = False) -> list[dict]:
+    image = vision_engine.load_image(path)
+    hashes = (
+        vision_engine.hashes_with_crops(image)
+        if crops
+        else {"original": vision_engine.compute_phash(image)}
+    )
+    return [
+        {
+            "id": 1,
+            "phash": f"{hashes['original']:016x}",
+            "filename": path.name,
+            "face_count": 0,
+            "embeddings": [],
+            "phashes": list(hashes.values()),
+        }
+    ]
+
+
+def test_rotated_and_flipped_reposts_are_still_matched(tmp_path):
+    """A phone gallery rotation or a mirror flip defeats a plain pHash compare."""
+    source = vision_engine.load_image(FIXTURES / "face_a.jpg")
+    index = _index_from(FIXTURES / "face_a.jpg")
+    transforms = {
+        "rot90": lambda image: image.rotate(90, expand=True),
+        "rot180": lambda image: image.rotate(180),
+        "flip": lambda image: image.transpose(Image.FLIP_LEFT_RIGHT),
+        "flip_rot90": lambda image: image.rotate(90, expand=True).transpose(
+            Image.FLIP_LEFT_RIGHT
+        ),
+    }
+    for name, transform in transforms.items():
+        path = tmp_path / f"{name}.jpg"
+        transform(source).save(path, format="JPEG", quality=90)
+        analysis = vision_engine.analyze_image(path, detect_faces_enabled=False)
+        decision = vision_engine.match_analysis(
+            analysis, index, {"phash_hamming_threshold": 10}
+        )
+        assert decision is not None, f"{name} should still match"
+        assert decision["match_type"] == "edited"
+        assert "rotated" in decision["reason"] or "flipped" in decision["reason"]
+
+
+def test_trimmed_copy_matches_a_vault_photo_that_has_crop_hashes(tmp_path):
+    source = vision_engine.load_image(FIXTURES / "face_a.jpg")
+    index = _index_from(FIXTURES / "face_a.jpg", crops=True)
+    width, height = source.size
+    inset_x, inset_y = int(width * 0.04), int(height * 0.04)
+    cropped = source.crop((inset_x, inset_y, width - inset_x, height - inset_y))
+    path = tmp_path / "trimmed.jpg"
+    cropped.save(path, format="JPEG", quality=92)
+
+    analysis = vision_engine.analyze_image(path, detect_faces_enabled=False)
+    decision = vision_engine.match_analysis(
+        analysis, index, {"phash_hamming_threshold": 10}
+    )
+    assert decision is not None
+    assert decision["phash_distance"] <= 10
+
+
+def test_visual_leads_need_the_pack_and_the_threshold():
+    vector = np.random.default_rng(7).normal(size=384).astype(np.float32)
+    vector /= np.linalg.norm(vector)
+    other = np.random.default_rng(9).normal(size=384).astype(np.float32)
+    other /= np.linalg.norm(other)
+    entry = {
+        "id": 1,
+        "phash": "0000000000000000",
+        "face_count": 0,
+        "embeddings": [],
+        "visual_vectors": [{"variant": "original", "vector": vector}],
+    }
+    analysis = vision_engine.ImageAnalysis(
+        path=FIXTURES / "face_a.jpg",
+        width=64,
+        height=64,
+        phash=0xFFFF_FFFF_FFFF_FFFF,
+        visual_embedding=vector,
+    )
+    on = {"use_visual_leads": True, "visual_similarity_threshold": 0.8}
+    decision = vision_engine.match_analysis(analysis, [entry], on)
+    assert decision is not None
+    assert decision["match_type"] == "visual"
+    assert decision["visual_similarity"] == pytest.approx(1.0, abs=1e-3)
+
+    off = {"use_visual_leads": False, "visual_similarity_threshold": 0.8}
+    assert vision_engine.match_analysis(analysis, [entry], off) is None
+
+    analysis.visual_embedding = other
+    assert vision_engine.match_analysis(analysis, [entry], on) is None
+
+
+def test_visual_lead_confidence_is_the_threshold_score_it_passed():
+    """A lead's confidence must be in the same units as the slider that accepted it."""
+    vector = np.random.default_rng(11).normal(size=384).astype(np.float32)
+    vector /= np.linalg.norm(vector)
+    similar = vector.copy()
+    similar[0] += 0.30
+    similar /= np.linalg.norm(similar)
+    entry = {
+        "id": 1,
+        "phash": "0000000000000000",
+        "face_count": 0,
+        "embeddings": [],
+        "visual_vectors": [{"variant": "original", "vector": vector}],
+    }
+    analysis = vision_engine.ImageAnalysis(
+        path=FIXTURES / "face_a.jpg",
+        width=64,
+        height=64,
+        phash=0xFFFF_FFFF_FFFF_FFFF,
+        visual_embedding=similar,
+    )
+    settings = {"use_visual_leads": True, "visual_similarity_threshold": 0.8}
+    decision = vision_engine.match_analysis(analysis, [entry], settings)
+    assert decision is not None and decision["match_type"] == "visual"
+    similarity = decision["visual_similarity"]
+    assert similarity >= 0.8
+    assert decision["confidence"] == pytest.approx(min(95.0, similarity * 100), abs=0.1)
+    assert decision["confidence"] <= vision_engine.LEAD_CONFIDENCE_CAP

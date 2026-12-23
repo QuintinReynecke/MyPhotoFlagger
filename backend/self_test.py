@@ -421,7 +421,154 @@ def run_self_test() -> dict[str, Any]:
         )
 
     # ---------------------------------------------------------------- #
-    # 4. Privacy / storage readiness
+    # 5. Framing hashes (rotated / flipped / trimmed re-posts)
+    # ---------------------------------------------------------------- #
+    try:
+        base = _synthetic_image(11)
+        base_path = out_dir / "framing_reference.png"
+        base.save(base_path)
+        reference = vision_engine.analyze_image(base_path, detect_faces_enabled=False)
+        framing_index = [
+            {
+                "id": 9002,
+                "phash": reference.phash_hex,
+                "filename": base_path.name,
+                "face_count": 0,
+                "embeddings": [],
+                "phashes": list(vision_engine.hashes_with_crops(base).values()),
+            }
+        ]
+        outcomes = {}
+        for name, transform, quality in (
+            ("rotated 90°", lambda image: image.rotate(90, expand=True), 85),
+            ("mirrored", lambda image: image.transpose(Image.FLIP_LEFT_RIGHT), 85),
+            (
+                "trimmed 4%",
+                lambda image: image.crop(
+                    (
+                        int(image.width * 0.04),
+                        int(image.height * 0.04),
+                        int(image.width * 0.96),
+                        int(image.height * 0.96),
+                    )
+                ),
+                85,
+            ),
+        ):
+            path = out_dir / f"framing_{abs(hash(name)) % 10000}.jpg"
+            _jpeg_roundtrip(transform(base), quality, path)
+            found = vision_engine.analyze_image(path, detect_faces_enabled=False)
+            decision = vision_engine.match_analysis(
+                found, framing_index, database.get_settings()
+            )
+            outcomes[name] = decision is not None
+
+        missed = [name for name, hit in outcomes.items() if not hit]
+        steps.append(
+            {
+                "key": "framing",
+                "name": "Rotated, mirrored and trimmed copies",
+                "status": _status_from(not missed),
+                "detail": (
+                    "All three re-posts matched, including ones a plain hash would miss."
+                    if not missed
+                    else f"Missed: {', '.join(missed)}. Lower the hash threshold and retry."
+                ),
+                "metrics": outcomes,
+            }
+        )
+    except Exception as exc:
+        steps.append(
+            {
+                "key": "framing",
+                "name": "Rotated, mirrored and trimmed copies",
+                "status": "fail",
+                "detail": f"Framing check failed: {type(exc).__name__}: {exc}",
+                "metrics": {},
+            }
+        )
+
+    # ---------------------------------------------------------------- #
+    # 6. Optional visual similarity pack (DINOv2)
+    # ---------------------------------------------------------------- #
+    try:
+        import models
+
+        if not models.visual_available():
+            steps.append(
+                {
+                    "key": "visual",
+                    "name": "Visual similarity pack (optional)",
+                    "status": "skip",
+                    "detail": (
+                        "Not installed — install the 24 MB pack on the Scan page to catch "
+                        "heavily cropped or screenshotted copies."
+                    ),
+                    "metrics": {},
+                }
+            )
+        else:
+            base = _synthetic_image(23)
+            reference = vision_engine.ImageAnalysis(
+                path=out_dir / "visual_reference.png",
+                width=base.width,
+                height=base.height,
+                phash=vision_engine.compute_phash(base),
+            )
+            vectors = vision_engine.vault_visual_vectors(base)
+            visual_index = [
+                {
+                    "id": 9003,
+                    "phash": reference.phash_hex,
+                    "filename": "visual_reference.png",
+                    "face_count": 0,
+                    "embeddings": [],
+                    "visual_vectors": [
+                        {"variant": name, "vector": vector} for name, vector in vectors
+                    ],
+                }
+            ]
+            edited = base.crop(
+                (0, 0, int(base.width * 0.6), int(base.height * 0.7))
+            ).rotate(90, expand=True)
+            candidate = vision_engine.ImageAnalysis(
+                path=out_dir / "visual_edited.jpg",
+                width=edited.width,
+                height=edited.height,
+                phash=vision_engine.compute_phash(edited),
+                visual_embedding=vision_engine.visual_embedding(edited),
+            )
+            settings = dict(database.get_settings())
+            settings["use_visual_leads"] = True
+            decision = vision_engine.match_analysis(candidate, visual_index, settings)
+            found = decision is not None
+            steps.append(
+                {
+                    "key": "visual",
+                    "name": "Visual similarity pack (optional)",
+                    "status": _status_from(found),
+                    "detail": (
+                        f"A cropped, rotated copy was surfaced as a {decision['match_type']} lead "
+                        f"({decision['confidence']:.0f}% confidence) — confirm it by eye."
+                        if found
+                        else "The cropped copy was not surfaced. Lower the visual threshold."
+                    ),
+                    "metrics": decision or {},
+                }
+            )
+    except Exception as exc:
+        steps.append(
+            {
+                "key": "visual",
+                "name": "Visual similarity pack (optional)",
+                "status": "warn",
+                "detail": f"Visual check skipped: {type(exc).__name__}: {exc}",
+                "metrics": {},
+            }
+        )
+
+    # ---------------------------------------------------------------- #
+    # 7. Privacy / storage readiness
     # ---------------------------------------------------------------- #
     failed = [step for step in steps if step["status"] == "fail"]
     warned = [step for step in steps if step["status"] == "warn"]

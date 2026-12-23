@@ -23,6 +23,7 @@ const TYPE_META = {
   exact: { label: "Identical photo", tone: "alert", icon: "copy" },
   edited: { label: "Edited copy", tone: "amber", icon: "image" },
   facial: { label: "Facial match", tone: "brand", icon: "user" },
+  visual: { label: "Visual lead", tone: "amber", icon: "search" },
 };
 
 const STATUS_META = {
@@ -375,6 +376,7 @@ function MatchCard({ match, busy, highlighted, onReview, onScreenshot, onReport,
           <p className="mt-1 text-right text-[10px] text-ink-faint">
             pHash Δ{match.phash_distance}
             {match.face_similarity != null ? ` · face ${(match.face_similarity * 100).toFixed(1)}%` : ""}
+            {match.visual_similarity != null ? ` · visual ${(match.visual_similarity * 100).toFixed(1)}%` : ""}
           </p>
         </div>
       </div>

@@ -14,7 +14,9 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
 
+import numpy as np
 import paths
+import vision_engine
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS vault_photos (
@@ -26,6 +28,21 @@ CREATE TABLE IF NOT EXISTS vault_photos (
     height INTEGER NOT NULL,
     face_count INTEGER NOT NULL DEFAULT 0,
     byte_size INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS vault_hashes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    vault_photo_id INTEGER NOT NULL REFERENCES vault_photos(id) ON DELETE CASCADE,
+    phash TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'original'
+);
+
+CREATE TABLE IF NOT EXISTS visual_embeddings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    vault_photo_id INTEGER NOT NULL REFERENCES vault_photos(id) ON DELETE CASCADE,
+    variant TEXT NOT NULL DEFAULT 'original',
+    embedding BLOB NOT NULL,
     created_at TEXT NOT NULL
 );
 
@@ -102,6 +119,27 @@ CREATE TABLE IF NOT EXISTS dismissed (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS source_stats (
+    platform TEXT PRIMARY KEY,
+    entries_scanned INTEGER NOT NULL DEFAULT 0,
+    images_checked INTEGER NOT NULL DEFAULT 0,
+    walls INTEGER NOT NULL DEFAULT 0,
+    empty_entries INTEGER NOT NULL DEFAULT 0,
+    consecutive_empty INTEGER NOT NULL DEFAULT 0,
+    last_scan_at TEXT,
+    last_success_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS tier_stats (
+    platform TEXT NOT NULL,
+    tier TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    images INTEGER NOT NULL DEFAULT 0,
+    walls INTEGER NOT NULL DEFAULT 0,
+    last_attempt_at TEXT,
+    PRIMARY KEY (platform, tier)
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -133,6 +171,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "use_own_session": False,
     "session_headful": False,
     "session_cookies_file": "",
+    # Optional DINOv2 pack: surfaces heavy crops/rotations as leads to verify.
+    "use_visual_leads": False,
+    "visual_similarity_threshold": 0.80,
+    # Which InsightFace bundle the vault embeddings were built with.
+    "face_model": "",
 }
 
 MATCH_STATUSES = ("pending", "verified", "false_positive")
@@ -178,6 +221,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
             ("platform", "TEXT NOT NULL DEFAULT ''"),
             ("scan_url", "TEXT NOT NULL DEFAULT ''"),
             ("capture_tier", "TEXT NOT NULL DEFAULT ''"),
+            ("visual_similarity", "REAL"),
         ),
         "watchlist": (("platform", "TEXT NOT NULL DEFAULT ''"),),
     }
@@ -233,6 +277,11 @@ def _validated_settings(raw: dict[str, Any]) -> dict[str, Any]:
     raw["page_delay_max"] = round(
         min(60.0, max(raw["page_delay_min"], float(raw.get("page_delay_max", 2.0)))), 2
     )
+    raw["use_visual_leads"] = bool(raw.get("use_visual_leads", False))
+    raw["visual_similarity_threshold"] = round(
+        min(0.95, max(0.60, float(raw.get("visual_similarity_threshold", 0.80)))), 3
+    )
+    raw["face_model"] = str(raw.get("face_model") or "")[:40]
     raw["use_own_session"] = bool(raw.get("use_own_session", False))
     raw["session_headful"] = bool(raw.get("session_headful", False))
     raw["session_cookies_file"] = str(raw.get("session_cookies_file") or "")[:2048]
@@ -268,6 +317,7 @@ def add_vault_photo(
     height: int,
     byte_size: int,
     faces: Iterable[dict[str, Any]],
+    hashes: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     faces = list(faces)
     now = utcnow()
@@ -278,6 +328,11 @@ def add_vault_photo(
             (filename, rel_path, phash, width, height, len(faces), byte_size, now),
         )
         photo_id = int(cur.lastrowid)
+        for kind, value in (hashes or {"original": int(phash, 16)}).items():
+            conn.execute(
+                "INSERT INTO vault_hashes (vault_photo_id, phash, kind) VALUES (?, ?, ?)",
+                (photo_id, f"{int(value):016x}", kind),
+            )
         for face in faces:
             conn.execute(
                 "INSERT INTO face_embeddings (vault_photo_id, embedding, det_score, bbox, created_at)"
@@ -332,6 +387,63 @@ def delete_vault_photo(photo_id: int) -> dict[str, Any] | None:
     return photo
 
 
+def vault_hashes(photo_id: int) -> dict[str, str]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT kind, phash FROM vault_hashes WHERE vault_photo_id = ?",
+            (photo_id,),
+        ).fetchall()
+    return {row["kind"]: row["phash"] for row in rows}
+
+
+def set_vault_hashes(photo_id: int, hashes: dict[str, int]) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM vault_hashes WHERE vault_photo_id = ?", (photo_id,))
+        for kind, value in hashes.items():
+            conn.execute(
+                "INSERT INTO vault_hashes (vault_photo_id, phash, kind) VALUES (?, ?, ?)",
+                (photo_id, f"{int(value):016x}", kind),
+            )
+
+
+def set_visual_embeddings(photo_id: int, vectors: Iterable[tuple[str, Any]]) -> int:
+    vectors = list(vectors)
+    now = utcnow()
+    with connect() as conn:
+        conn.execute(
+            "DELETE FROM visual_embeddings WHERE vault_photo_id = ?", (photo_id,)
+        )
+        for variant, vector in vectors:
+            conn.execute(
+                "INSERT INTO visual_embeddings (vault_photo_id, variant, embedding, created_at)"
+                " VALUES (?, ?, ?, ?)",
+                (
+                    photo_id,
+                    variant,
+                    np.asarray(vector, dtype=np.float32).tobytes(),
+                    now,
+                ),
+            )
+    return len(vectors)
+
+
+def photos_missing_hashes() -> list[int]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT id FROM vault_photos WHERE id NOT IN (SELECT DISTINCT vault_photo_id FROM vault_hashes)"
+        ).fetchall()
+    return [int(row["id"]) for row in rows]
+
+
+def photos_missing_visual_vectors() -> list[int]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT id FROM vault_photos WHERE id NOT IN"
+            " (SELECT DISTINCT vault_photo_id FROM visual_embeddings)"
+        ).fetchall()
+    return [int(row["id"]) for row in rows]
+
+
 def vault_index() -> list[dict[str, Any]]:
     """Reference hashes plus embeddings, ready for the matching loop."""
     index: dict[int, dict[str, Any]] = {}
@@ -345,15 +457,35 @@ def vault_index() -> list[dict[str, Any]]:
                 "filename": row["filename"],
                 "face_count": row["face_count"],
                 "embeddings": [],
+                "phashes": [],
+                "visual_vectors": [],
             }
+        for row in conn.execute("SELECT vault_photo_id, phash FROM vault_hashes"):
+            entry = index.get(row["vault_photo_id"])
+            if entry is None:
+                continue
+            try:
+                entry["phashes"].append(vision_engine.phash_from_hex(row["phash"]))
+            except ValueError:
+                continue
+        for row in conn.execute(
+            "SELECT vault_photo_id, variant, embedding FROM visual_embeddings"
+        ):
+            entry = index.get(row["vault_photo_id"])
+            if entry is None:
+                continue
+            entry["visual_vectors"].append(
+                {
+                    "variant": row["variant"],
+                    "vector": np.frombuffer(row["embedding"], dtype=np.float32),
+                }
+            )
         for row in conn.execute(
             "SELECT vault_photo_id, embedding, det_score FROM face_embeddings"
         ):
             entry = index.get(row["vault_photo_id"])
             if entry is None:
                 continue
-            import numpy as np
-
             entry["embeddings"].append(
                 {
                     "vector": np.frombuffer(row["embedding"], dtype="float32").copy(),
@@ -520,6 +652,7 @@ def add_match(**fields: Any) -> dict[str, Any]:
         "platform",
         "scan_url",
         "capture_tier",
+        "visual_similarity",
     }
     payload = {key: fields.get(key) for key in columns}
     for key in (
@@ -670,7 +803,6 @@ def is_dismissed(
             "SELECT found_phash FROM dismissed WHERE vault_photo_id = ?",
             (vault_photo_id,),
         ).fetchall()
-    import vision_engine
 
     found = vision_engine.phash_from_hex(found_phash)
     for row in rows:
@@ -714,3 +846,110 @@ def stats() -> dict[str, Any]:
         "false_positives": false_positives,
         "last_scan": _decode_scan(dict(last_scan)) if last_scan else None,
     }
+
+
+# --------------------------------------------------------------------------- #
+# Source health & tier learning
+# --------------------------------------------------------------------------- #
+def record_source_outcome(
+    platform: str,
+    *,
+    images: int,
+    walls: bool = False,
+    tiers: dict[str, int] | None = None,
+) -> None:
+    """Remember how a platform behaved so later scans can adapt to changes."""
+    now = utcnow()
+    empty = 1 if images == 0 else 0
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO source_stats (
+                platform, entries_scanned, images_checked, walls, empty_entries,
+                consecutive_empty, last_scan_at, last_success_at
+            ) VALUES (?, 1, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(platform) DO UPDATE SET
+                entries_scanned = entries_scanned + 1,
+                images_checked = images_checked + excluded.images_checked,
+                walls = walls + excluded.walls,
+                empty_entries = empty_entries + excluded.empty_entries,
+                consecutive_empty = CASE
+                    WHEN excluded.empty_entries = 1 THEN consecutive_empty + 1
+                    ELSE 0
+                END,
+                last_scan_at = excluded.last_scan_at,
+                last_success_at = COALESCE(excluded.last_success_at, last_success_at)
+            """,
+            (
+                platform,
+                images,
+                int(bool(walls)),
+                empty,
+                empty,
+                now,
+                None if empty else now,
+            ),
+        )
+        for tier, count in (tiers or {}).items():
+            conn.execute(
+                """
+                INSERT INTO tier_stats (platform, tier, attempts, images, walls, last_attempt_at)
+                VALUES (?, ?, 1, ?, 0, ?)
+                ON CONFLICT(platform, tier) DO UPDATE SET
+                    attempts = attempts + 1,
+                    images = images + excluded.images,
+                    last_attempt_at = excluded.last_attempt_at
+                """,
+                (platform, tier, int(count), now),
+            )
+
+
+def tier_ranking(platform: str) -> list[str]:
+    """Tiers ordered by how well they actually worked on this machine.
+
+    A tier earns ranking by returning images; one that keeps coming back empty
+    (a renamed embed, a retired endpoint) is pushed behind its alternatives.
+    """
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT tier, attempts, images FROM tier_stats WHERE platform = ?",
+            (platform,),
+        ).fetchall()
+    if not rows:
+        return []
+    scored = [
+        ((row["images"] + 1) / (row["attempts"] + 2), row["attempts"], row["tier"])
+        for row in rows
+        if row["attempts"] >= 2 or row["images"] > 0
+    ]
+    scored.sort(key=lambda item: (-item[0], -item[1]))
+    return [tier for _, _, tier in scored]
+
+
+def source_health() -> list[dict[str, Any]]:
+    """Per-platform coverage summary for the UI, including drift warnings."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM source_stats ORDER BY last_scan_at DESC"
+        ).fetchall()
+    report: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        if item["consecutive_empty"] >= 2:
+            status = "warning"
+            hint = (
+                "The last scans opened this site but found no images. Its layout may have "
+                "changed — paste an image link from the page, or enable your own session."
+            )
+        elif item["images_checked"] == 0 and item["walls"] > 0:
+            status = "blocked"
+            hint = (
+                "Public views were blocked by a login wall. Enable your own browser session "
+                "for this source, or paste image links directly."
+            )
+        else:
+            status = "ok"
+            hint = ""
+        item.update({"status": status, "hint": hint})
+        report.append(item)
+    return report

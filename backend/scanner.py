@@ -190,6 +190,12 @@ class Scanner:
     current_url: str = ""
     current_label: str = ""
     last_match: dict[str, Any] | None = None
+    visual_ready: bool = field(init=False, default=False)
+
+    def __post_init__(self) -> None:
+        self.visual_ready = bool(self.settings.get("use_visual_leads")) and any(
+            entry.get("visual_vectors") for entry in self.vault_index
+        )
 
     # ------------------------------------------------------------------ #
     # Public entry point
@@ -211,6 +217,12 @@ class Scanner:
             self.outcome.message = "No active watchlist URLs to scan."
             self.log("warn", self.outcome.message)
             return self.outcome
+
+        if self.visual_ready:
+            self.log(
+                "info",
+                "Visual similarity pack active — cropped or screenshotted copies can surface as leads.",
+            )
 
         with sync_playwright() as playwright:
             try:
@@ -280,7 +292,9 @@ class Scanner:
         platform = platforms.PLATFORMS.get(
             entry.get("platform") or ""
         ) or platforms.detect(entry_url)
-        attempts = platforms.plan(entry_url)
+        attempts = platforms.plan(
+            entry_url, ranking=database.tier_ranking(platform.key)
+        )
         self.current_label = label
         self.current_url = entry_url
         self.log(
@@ -296,6 +310,7 @@ class Scanner:
         success_wall = False
         opened = 0
         failures = 0
+        tier_counts: dict[str, int] = {}
         try:
             for index, attempt in enumerate(attempts):
                 if self._stopped():
@@ -312,6 +327,10 @@ class Scanner:
                 opened += 1
                 failures += int(failed)
                 checked += checked_now
+                if checked_now:
+                    tier_counts[attempt.tier] = (
+                        tier_counts.get(attempt.tier, 0) + checked_now
+                    )
                 if login_wall:
                     # A wall only matters when it also hid the content.
                     blocked_by_wall = blocked_by_wall or checked_now == 0
@@ -371,6 +390,12 @@ class Scanner:
                     f"{label}: a login banner was visible, but {checked} public image(s) "
                     "were still checked.",
                 )
+            database.record_source_outcome(
+                platform.key,
+                images=checked,
+                walls=bool(blocked_by_wall or success_wall),
+                tiers=tier_counts,
+            )
             if entry.get("id") is not None:
                 database.update_watchlist_entry(
                     int(entry["id"]),
@@ -691,6 +716,7 @@ class Scanner:
                 height=image.height,
                 phash=vision_engine.compute_phash(image),
                 faces=[],
+                phash_variants=vision_engine.hashes_with_orientations(image),
             )
             match = vision_engine.match_analysis(
                 analysis, self.vault_index, self.settings
@@ -741,6 +767,16 @@ class Scanner:
                         analysis, self.vault_index, self.settings
                     )
 
+            # Last resort: the optional DINOv2 pack compares composition, which
+            # survives crops, flips and screenshots that defeat both hashes and
+            # face detection. Its findings are leads, never confirmations.
+            if match is None and self.visual_ready:
+                analysis.visual_embedding = vision_engine.visual_embedding(image)
+                if analysis.visual_embedding is not None:
+                    match = vision_engine.match_analysis(
+                        analysis, self.vault_index, self.settings
+                    )
+
             if match is None:
                 return None
 
@@ -783,6 +819,7 @@ class Scanner:
                 confidence=match["confidence"],
                 phash_distance=match["phash_distance"],
                 face_similarity=match["face_similarity"],
+                visual_similarity=match.get("visual_similarity"),
                 reason=match["reason"],
                 screenshot_rel=screenshot_rel,
                 image_rel=image_rel,

@@ -28,6 +28,19 @@ FACE_ENGINE_DISABLED = os.environ.get("KIDGUARD_DISABLE_FACE", "").lower() in {
     "yes",
 }
 FACE_MODEL_NAME = os.environ.get("KIDGUARD_FACE_MODEL", "buffalo_s")
+
+
+def face_model_name() -> str:
+    """The face bundle to load: the parent's choice, else the fast default."""
+    try:
+        import database
+
+        chosen = str(database.get_settings().get("face_model") or "").strip()
+    except Exception:
+        chosen = ""
+    return chosen or FACE_MODEL_NAME
+
+
 EMBEDDING_SIZE = 512
 # pHash is coarse: two different people can share a layout-heavy hash. When both
 # images contain a face, a hash match below this similarity is treated as a
@@ -63,6 +76,10 @@ class ImageAnalysis:
     height: int
     phash: int
     faces: list[Face] = field(default_factory=list)
+    # Orientation variants catch re-posts that were flipped or rotated by a phone
+    # gallery; a centre-cropped variant catches leaks that were trimmed a little.
+    phash_variants: dict[str, int] = field(default_factory=dict)
+    visual_embedding: np.ndarray | None = field(default=None, repr=False)
 
     @property
     def phash_hex(self) -> str:
@@ -99,6 +116,44 @@ def compute_phash(image: Image.Image) -> int:
     for bit in bits:
         value = (value << 1) | int(bool(bit))
     return value
+
+
+def orientation_variants(image: Image.Image) -> list[tuple[str, Image.Image]]:
+    """Six framings that phone galleries and reposts produce for one picture."""
+    upright = image.convert("RGB")
+    return [
+        ("original", upright),
+        ("rot90", upright.rotate(90, expand=True)),
+        ("rot180", upright.rotate(180)),
+        ("rot270", upright.rotate(270, expand=True)),
+        ("flip", upright.transpose(Image.FLIP_LEFT_RIGHT)),
+        (
+            "flip_rot90",
+            upright.rotate(90, expand=True).transpose(Image.FLIP_LEFT_RIGHT),
+        ),
+    ]
+
+
+def hashes_with_orientations(image: Image.Image) -> dict[str, int]:
+    return {
+        name: compute_phash(variant) for name, variant in orientation_variants(image)
+    }
+
+
+def hashes_with_crops(image: Image.Image) -> dict[str, int]:
+    """Vault-side variants: the same photo, trimmed by 8% and 16% per side."""
+    variants = {"original": compute_phash(image)}
+    width, height = image.size
+    for name, inset in (("crop92", 0.04), ("crop84", 0.08)):
+        box = (
+            int(width * inset),
+            int(height * inset),
+            int(width * (1 - inset)),
+            int(height * (1 - inset)),
+        )
+        if box[2] - box[0] >= 32 and box[3] - box[1] >= 32:
+            variants[name] = compute_phash(image.crop(box))
+    return variants
 
 
 def phash_similarity(distance: int) -> float:
@@ -149,15 +204,16 @@ def _get_face_app() -> Any:
             import onnxruntime  # noqa: F401  (imported for a clearer error message)
             from insightface.app import FaceAnalysis
 
+            model_name = face_model_name()
             app = FaceAnalysis(
-                name=FACE_MODEL_NAME,
+                name=model_name,
                 providers=["CPUExecutionProvider"],
                 allowed_modules=["detection", "recognition"],
             )
             app.prepare(ctx_id=-1, det_size=(640, 640))
             _face_app = app
             _face_error = None
-            logger.info("InsightFace model '%s' ready on CPU", FACE_MODEL_NAME)
+            logger.info("InsightFace model '%s' ready on CPU", model_name)
         except Exception as exc:  # pragma: no cover - depends on host install
             _face_error = f"{type(exc).__name__}: {exc}"
             logger.warning("Facial recognition unavailable: %s", _face_error)
@@ -170,13 +226,23 @@ def warm_up() -> None:
     _get_face_app()
 
 
+def reset_face_session() -> None:
+    """Drop the loaded model so the next call picks up a changed face pack."""
+    global _face_app, _face_error, _face_attempted
+    with _face_lock:
+        _face_app = None
+        _face_error = None
+        _face_attempted = False
+        _face_ready.clear()
+
+
 def engine_status() -> dict[str, Any]:
     app = _get_face_app()
     return {
         "phash": {"available": True, "bits": PHASH_BITS},
         "face": {
             "available": app is not None,
-            "model": FACE_MODEL_NAME,
+            "model": face_model_name(),
             "provider": "CPUExecutionProvider",
             "embedding_size": EMBEDDING_SIZE,
             "error": None
@@ -235,17 +301,65 @@ def analyze_image(
     *,
     detect_faces_enabled: bool = True,
     max_faces: int = 20,
+    visual_enabled: bool = False,
 ) -> ImageAnalysis:
     image = load_image(path)
-    phash = compute_phash(image)
+    variants = hashes_with_orientations(image)
     faces = detect_faces(image, max_faces=max_faces) if detect_faces_enabled else []
+    embedding = None
+    if visual_enabled:
+        embedding = visual_embedding(image)
     return ImageAnalysis(
         path=Path(path),
         width=image.width,
         height=image.height,
-        phash=phash,
+        phash=variants.get("original", compute_phash(image)),
         faces=faces,
+        phash_variants=variants,
+        visual_embedding=embedding,
     )
+
+
+def visual_embedding(image: Image.Image) -> np.ndarray | None:
+    """DINOv2 embedding when the optional pack is installed, else ``None``."""
+    import models
+
+    embedder = models.visual_embedder()
+    if embedder is None:
+        return None
+    try:
+        return embedder.embed(image)
+    except Exception:  # pragma: no cover - corrupt model / odd image
+        return None
+
+
+def vault_visual_vectors(image: Image.Image) -> list[tuple[str, np.ndarray]]:
+    """Cache one embedding per orientation so a rotated re-post still scores high."""
+    import models
+
+    embedder = models.visual_embedder()
+    if embedder is None:
+        return []
+    vectors: list[tuple[str, np.ndarray]] = []
+    for name, variant in orientation_variants(image):
+        try:
+            vectors.append((name, embedder.embed(variant)))
+        except Exception:  # pragma: no cover
+            continue
+    return vectors
+
+
+def best_visual_similarity(
+    embedding: np.ndarray | None, vectors: Iterable[dict[str, Any]]
+) -> float | None:
+    if embedding is None:
+        return None
+    best = None
+    for item in vectors:
+        similarity = cosine_similarity(embedding, item["vector"])
+        if best is None or similarity > best:
+            best = similarity
+    return round(float(best), 4) if best is not None else None
 
 
 # --------------------------------------------------------------------------- #
@@ -267,6 +381,41 @@ def _phash_reason(distance: int) -> str:
     )
 
 
+def _vault_hashes(entry: dict[str, Any]) -> list[int]:
+    stored = entry.get("phashes")
+    if stored:
+        return [int(value) for value in stored]
+    try:
+        return [phash_from_hex(entry["phash"])]
+    except (KeyError, ValueError, TypeError):
+        return []
+
+
+def _hash_match(
+    analysis: ImageAnalysis, entry: dict[str, Any]
+) -> tuple[int, str] | None:
+    """Closest Hamming distance between any framing of both photos."""
+    candidate_variants = analysis.phash_variants or {"original": analysis.phash}
+    best: tuple[int, str] | None = None
+    for reference in _vault_hashes(entry):
+        for name, value in candidate_variants.items():
+            distance = hamming_distance(value, reference)
+            if best is None or distance < best[0]:
+                best = (distance, name)
+    return best
+
+
+LEAD_CONFIDENCE_CAP = 95.0
+
+
+def _visual_reason(similarity: float, threshold: float) -> str:
+    return (
+        f"Visual similarity {similarity * 100:.1f}% is above the {threshold * 100:.0f}% lead "
+        "threshold — the composition matches an approved photo, but a hash or face match did "
+        "not confirm it. Compare the two pictures before deciding."
+    )
+
+
 def match_analysis(
     analysis: ImageAnalysis,
     vault_index: Iterable[dict[str, Any]],
@@ -275,18 +424,18 @@ def match_analysis(
     """Return the single strongest vault match for a scanned image, if any."""
     hash_threshold = int(settings.get("phash_hamming_threshold", 10))
     face_threshold = float(settings.get("face_similarity_threshold", 0.55))
+    visual_threshold = float(settings.get("visual_similarity_threshold", 0.8))
+    visual_enabled = bool(settings.get("use_visual_leads", False))
 
-    best_hash: tuple[int, dict[str, Any]] | None = None
+    best_hash: tuple[int, str, dict[str, Any]] | None = None
     best_face: tuple[float, dict[str, Any], np.ndarray] | None = None
+    best_visual: tuple[float, dict[str, Any]] | None = None
 
     candidates = list(vault_index)
     for entry in candidates:
-        try:
-            distance = hamming_distance(analysis.phash, phash_from_hex(entry["phash"]))
-        except (ValueError, TypeError):
-            continue
-        if best_hash is None or distance < best_hash[0]:
-            best_hash = (distance, entry)
+        found = _hash_match(analysis, entry)
+        if found is not None and (best_hash is None or found[0] < best_hash[0]):
+            best_hash = (found[0], found[1], entry)
 
         for reference in entry.get("embeddings", []):
             for face in analysis.faces:
@@ -294,21 +443,37 @@ def match_analysis(
                 if best_face is None or similarity > best_face[0]:
                     best_face = (similarity, entry, reference["vector"])
 
+        if visual_enabled and analysis.visual_embedding is not None:
+            similarity = best_visual_similarity(
+                analysis.visual_embedding, entry.get("visual_vectors", [])
+            )
+            if similarity is not None and (
+                best_visual is None or similarity > best_visual[0]
+            ):
+                best_visual = (similarity, entry)
+
     if best_hash and best_hash[0] <= hash_threshold:
-        distance, entry = best_hash
-        similarity = round(1.0 - distance / PHASH_BITS, 4)
+        distance, orientation, entry = best_hash
         face_sim = None
         if best_face and best_face[1]["id"] == entry["id"]:
             face_sim = round(float(best_face[0]), 4)
         reason = _phash_reason(distance)
+        if orientation != "original":
+            reason += (
+                f" It was also {'rotated' if orientation.startswith('rot') else 'flipped'} "
+                f"({orientation}), which is why the raw hash alone looked different."
+            )
         if distance > 0 and face_sim is not None:
             reason += f" Facial similarity also {face_sim * 100:.1f}%."
         return {
             "vault_photo_id": entry["id"],
-            "match_type": "exact" if distance == 0 else "edited",
+            "match_type": "exact"
+            if distance == 0 and orientation == "original"
+            else "edited",
             "confidence": phash_similarity(distance),
             "phash_distance": distance,
             "face_similarity": face_sim,
+            "visual_similarity": None,
             "reason": reason,
         }
 
@@ -320,7 +485,28 @@ def match_analysis(
             "confidence": round(float(similarity) * 100, 1),
             "phash_distance": best_hash[0] if best_hash else PHASH_BITS,
             "face_similarity": round(float(similarity), 4),
+            "visual_similarity": None,
             "reason": _face_reason(float(similarity), face_threshold),
+        }
+
+    if (
+        visual_enabled
+        and best_visual
+        and best_visual[0] >= visual_threshold
+        and analysis.visual_embedding is not None
+    ):
+        similarity, entry = best_visual
+        # Leads report the score the threshold is compared against, capped below a
+        # confirmed match so a lead never looks as strong as a hash or face hit.
+        confidence = round(min(LEAD_CONFIDENCE_CAP, similarity * 100), 1)
+        return {
+            "vault_photo_id": entry["id"],
+            "match_type": "visual",
+            "confidence": confidence,
+            "phash_distance": best_hash[0] if best_hash else PHASH_BITS,
+            "face_similarity": None,
+            "visual_similarity": round(float(similarity), 4),
+            "reason": _visual_reason(float(similarity), visual_threshold),
         }
 
     return None
