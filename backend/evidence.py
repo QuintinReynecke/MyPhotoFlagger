@@ -52,6 +52,7 @@ def build_metadata(match: dict[str, Any]) -> dict[str, Any]:
     reference = reference_path(match)
     matched = paths.from_rel(match.get("image_rel"))
     screenshot = paths.from_rel(match.get("screenshot_rel"))
+    page_copy = paths.from_rel(match.get("snapshot_rel"))
     return {
         "case_id": case_id(match),
         "generated_at": database.utcnow(),
@@ -98,8 +99,10 @@ def build_metadata(match: dict[str, Any]) -> dict[str, Any]:
             "screenshot": "screenshot.png" if screenshot else None,
             "matched_image": "matched_image.jpg" if matched else None,
             "reference_photo": "reference_photo.jpg" if reference else None,
+            "page_snapshot": "page_snapshot.html" if page_copy else None,
             "screenshot_sha256": sha256_of(screenshot) if screenshot else None,
             "matched_image_sha256": sha256_of(matched) if matched else None,
+            "page_snapshot_sha256": sha256_of(page_copy) if page_copy else None,
         },
     }
 
@@ -179,6 +182,8 @@ def build_report(match: dict[str, Any]) -> str:
             f"  screenshot.png ....... full-page screenshot proof (SHA-256 {metadata['files']['screenshot_sha256']})",
             f"  matched_image.jpg .... local copy of the found image (SHA-256 {metadata['files']['matched_image_sha256']})",
             "  reference_photo.jpg .. the approved vault photo used for comparison",
+            "  page_snapshot.html ... offline copy of the page, images inlined"
+            f" (SHA-256 {metadata['files']['page_snapshot_sha256'] or 'not captured'})",
             "  metadata.json ........ machine-readable version of this report",
             "",
             metadata["privacy_notice"],
@@ -204,6 +209,7 @@ def lock_verified_evidence(match: dict[str, Any]) -> dict[str, Any]:
     target_dir.mkdir(parents=True, exist_ok=True)
 
     _copy_if_exists(match.get("screenshot_rel"), target_dir / "screenshot.png")
+    _copy_if_exists(match.get("snapshot_rel"), target_dir / "page_snapshot.html")
     _copy_if_exists(match.get("image_rel"), target_dir / "matched_image.jpg")
     reference = reference_path(match)
     if reference is not None:
@@ -235,6 +241,7 @@ BAG_PAYLOAD = (
     "screenshot.png",
     "matched_image.jpg",
     "reference_photo.jpg",
+    "page_snapshot.html",
     "metadata.json",
     "report.txt",
 )

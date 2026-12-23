@@ -466,11 +466,12 @@ data/
 ├── cache/thumbs/                   # UI thumbnails for vault photos
 ├── tmp_scan/                       # scratch space, emptied after every scan
 └── evidence/
-    ├── pending/                    # screenshot_*.png and match_*.jpg for unreviewed findings
+    ├── pending/                    # screenshot_*.png, match_*.jpg, snapshot_*.html
     ├── verified/match_<id>/        # locked copy created when you verify a finding
     │   ├── screenshot.png
     │   ├── matched_image.jpg
     │   ├── reference_photo.jpg
+    │   ├── page_snapshot.html
     │   ├── metadata.json
     │   └── report.txt
     └── bundles/                    # generated .zip downloads (+ .zip.ots proofs)
@@ -488,6 +489,8 @@ KIDGUARD-MATCH-000007/
     ├── screenshot.png         # full-page capture, timestamped
     ├── matched_image.jpg      # the image as it appeared on the page
     ├── reference_photo.jpg    # the vault photo it matched
+    ├── page_snapshot.html     # the whole page in one file, images inlined — still readable
+    │                          # if the page is later deleted or made private
     ├── metadata.json          # case id, URLs, timestamps, match analysis (pHash + PDQ +
     │                          # face + visual scores), robots.txt policy, file hashes, history
     └── report.txt             # human-readable log for a platform report or police complaint
@@ -495,6 +498,12 @@ KIDGUARD-MATCH-000007/
 
 The **who** field is read from the page's own author and site metadata (trafilatura), so a finding
 says "Riverdale Primary" where a domain alone would say "facebook.com".
+
+Alongside the screenshot, every finding keeps a **self-contained copy of the page**: one HTML file
+with its images shrunk and inlined, so it opens offline years later, can be searched and read aloud,
+and survives the page being taken down (the same goal as ArchiveBox and monolith, implemented here on
+Playwright and Pillow so nothing extra is installed). It downloads from *Saved page* on the finding
+and is served as an attachment, never rendered inside the dashboard.
 
 Because every file is checksummed, a bundle that was altered in transit fails to validate instead of
 quietly passing as evidence. Validate one with any BagIt tool (`pip install bagit`, then

@@ -1159,6 +1159,8 @@ def list_matches(
         screenshot = paths.from_rel(match.get("screenshot_rel"))
         found = paths.from_rel(match.get("image_rel"))
         match["has_screenshot"] = bool(screenshot and screenshot.exists())
+        page_copy = paths.from_rel(match.get("snapshot_rel"))
+        match["has_snapshot"] = bool(page_copy and page_copy.exists())
         match["has_image"] = bool(found and found.exists())
         match["bundle_ready"] = bool(match.get("bundle_rel"))
         enriched.append(match)
@@ -1304,7 +1306,8 @@ def delete_match(match_id: int) -> dict[str, Any]:
 
 @app.get("/api/matches/{match_id}/evidence")
 def match_evidence(
-    match_id: int, kind: Literal["reference", "matched", "screenshot", "bundle"]
+    match_id: int,
+    kind: Literal["reference", "matched", "screenshot", "snapshot", "bundle"],
 ) -> FileResponse:
     match = database.get_match(match_id)
     if not match:
@@ -1330,6 +1333,20 @@ def match_evidence(
             bundle_path,
             media_type="application/zip",
             filename=bundle_path.name,
+        )
+    if kind == "snapshot":
+        page_copy = paths.from_rel(match.get("snapshot_rel"))
+        if page_copy is None or not page_copy.exists():
+            raise HTTPException(
+                status_code=404, detail="No offline page copy stored for this match."
+            )
+        # Serving it as an attachment keeps the saved HTML from running in the
+        # dashboard's origin, where it could touch the local API.
+        return FileResponse(
+            page_copy,
+            media_type="text/html",
+            filename=f"page_snapshot_{match_id}.html",
+            content_disposition_type="attachment",
         )
     path = paths.from_rel(
         match.get("image_rel") if kind == "matched" else match.get("screenshot_rel")

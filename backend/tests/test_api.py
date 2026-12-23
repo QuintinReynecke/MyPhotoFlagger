@@ -248,6 +248,7 @@ def test_full_scan_review_and_evidence_bundle(client, matching_site, face_a):
     assert match["match_type"] in {"exact", "edited"}
     assert match["has_image"] is True
     assert match["has_screenshot"] is True
+    assert match["has_snapshot"] is True
     assert "%" not in match["reason"] or "similarity" in match["reason"]
 
     # Evidence endpoints
@@ -263,6 +264,16 @@ def test_full_scan_review_and_evidence_bundle(client, matching_site, face_a):
         client.get(f"/api/matches/{match['id']}/evidence?kind=reference").status_code
         == 200
     )
+
+    # The offline page copy still shows the page after it is taken down.
+    page_copy = client.get(f"/api/matches/{match['id']}/evidence?kind=snapshot")
+    assert page_copy.status_code == 200
+    assert page_copy.headers["content-type"].startswith("text/html")
+    assert "attachment" in page_copy.headers["content-disposition"]
+    saved_page = page_copy.text
+    assert "Class Trip Photos" in saved_page
+    assert "data:image/jpeg;base64," in saved_page
+    assert 'src="leak.jpg"' not in saved_page
 
     # The bundle is a legal-style artifact: only available once a human verifies it.
     pending_bundle = client.get(f"/api/matches/{match['id']}/evidence?kind=bundle")
@@ -301,6 +312,7 @@ def test_full_scan_review_and_evidence_bundle(client, matching_site, face_a):
             f"{bag}/data/screenshot.png",
             f"{bag}/data/matched_image.jpg",
             f"{bag}/data/reference_photo.jpg",
+            f"{bag}/data/page_snapshot.html",
             f"{bag}/data/metadata.json",
             f"{bag}/data/report.txt",
         } <= names
@@ -310,6 +322,12 @@ def test_full_scan_review_and_evidence_bundle(client, matching_site, face_a):
         assert metadata["review"]["status"] == "verified"
         assert metadata["match_analysis"]["confidence_percent"] > 0
         assert metadata["found_at"]["image_url"].endswith("leak.jpg")
+        assert metadata["files"]["page_snapshot"] == "page_snapshot.html"
+        assert len(metadata["files"]["page_snapshot_sha256"]) == 64
+        assert "page_snapshot.html" in manifest
+        assert "Class Trip Photos" in archive.read(
+            f"{bag}/data/page_snapshot.html"
+        ).decode("utf-8")
 
     # Re-locking is idempotent
     again = client.patch(

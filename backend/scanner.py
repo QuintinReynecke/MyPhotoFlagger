@@ -28,6 +28,7 @@ import extract
 import paths
 import platforms
 import robots
+import snapshot as page_snapshot
 import sources
 import vision_engine
 from PIL import Image
@@ -1109,6 +1110,9 @@ class Scanner:
 
             if screenshot_rel is None:
                 screenshot_rel = self._capture_screenshot(page, label)
+            snapshot_rel = self._capture_snapshot(
+                page, label, snapshot.get("pageUrl") or url
+            )
             image_rel = self._save_matched_image(image)
             reference_rel = self._save_reference(entry_for_match)
 
@@ -1129,6 +1133,7 @@ class Scanner:
                 visual_similarity=match.get("visual_similarity"),
                 reason=match["reason"],
                 screenshot_rel=screenshot_rel,
+                snapshot_rel=snapshot_rel,
                 image_rel=image_rel,
                 reference_rel=reference_rel,
                 platform=(capture or {}).get("platform", ""),
@@ -1228,6 +1233,26 @@ class Scanner:
                 continue
         self.log("warn", f"{label}: could not capture the page screenshot")
         return None
+
+    def _capture_snapshot(self, page: Any, label: str, url: str) -> str | None:
+        """One HTML file holding the page and its images, for when it disappears."""
+        data = page_snapshot.capture(page, url=url)
+        if not data:
+            self.log("warn", f"{label}: could not save the offline page copy")
+            return None
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        target = (
+            paths.pending_evidence_dir()
+            / f"snapshot_{stamp}_{uuid.uuid4().hex[:8]}.html"
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            target.write_bytes(data)
+        except OSError as exc:
+            self.log("warn", f"{label}: could not save the offline page copy: {exc}")
+            return None
+        self.log("info", f"{label}: saved an offline copy of the page")
+        return paths.to_rel(target)
 
     def _save_reference(self, vault_entry: dict[str, Any] | None) -> str | None:
         """Copy the reference photo beside the finding.

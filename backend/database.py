@@ -350,6 +350,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
             ("pdq_quality", "REAL"),
             ("pdq_hash", "TEXT NOT NULL DEFAULT ''"),
             ("ots_rel", "TEXT"),
+            ("snapshot_rel", "TEXT"),
         ),
     }
     for table, columns in additions.items():
@@ -1098,6 +1099,7 @@ def add_match(**fields: Any) -> dict[str, Any]:
         "face_similarity",
         "reason",
         "screenshot_rel",
+        "snapshot_rel",
         "image_rel",
         "status",
         "discovered_at",

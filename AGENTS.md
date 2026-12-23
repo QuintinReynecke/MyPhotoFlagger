@@ -46,6 +46,11 @@ React/Vite/Tailwind dashboard. Nothing may leave the machine: no cloud APIs, no 
   in `vision_engine.match_analysis` at ≤ `PDQ_MATCH_THRESHOLD` (0.10). It catches re-encoded and
   resized re-posts that pHash drifts away from; `pdq_distance`/`pdq_quality` travel into the
   evidence metadata.
+- `backend/snapshot.py` — one-file page copy kept with each finding: `page.content()` with every
+  `<img>` fetched through the browser context, shrunk to 900 px and inlined as a JPEG data URI
+  (`srcset` dropped so no remote URL survives). Saved as `snapshot_*.html`, copied into the evidence
+  bag as `page_snapshot.html`, and served as an attachment via `?kind=snapshot` so saved HTML never
+  executes in the dashboard's origin.
 - `backend/faces_opencv.py` — second face engine: YuNet detector + SFace 128-d recogniser from
   opencv_zoo (MIT + Apache-2.0 weights, pinned to commit `48b10fa`), models downloaded once into
   `data/models/`. Setting `face_engine` picks it; `face_embeddings.engine` records which engine made

@@ -723,6 +723,16 @@ function MatchCard({ match, busy, highlighted, selected, onToggle, onReview, onS
         <Button size="sm" variant="ghost" icon="eye" onClick={() => onScreenshot(match)} disabled={!match.has_screenshot}>
           Screenshot proof
         </Button>
+        {match.has_snapshot ? (
+          <a
+            href={evidenceUrl(match.id, "snapshot")}
+            download
+            title="Download the page as one HTML file with its images inside — still readable if the page is taken down"
+            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-ink-soft transition-colors hover:bg-surface-raised hover:text-ink"
+          >
+            <Icon name="file" className="size-3.5" /> Saved page
+          </a>
+        ) : null}
         <Button size="sm" variant="ghost" icon="file" onClick={() => onReport(match)}>
           Report
         </Button>
