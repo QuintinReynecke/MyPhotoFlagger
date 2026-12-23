@@ -63,6 +63,37 @@ def test_duckduckgo_results_are_parsed(monkeypatch):
     assert results[0]["title"] == "Sports day photos"
 
 
+def test_duckduckgo_bot_check_is_reported_not_silently_empty(monkeypatch):
+    """A 202 challenge page parses to zero links — that is a refusal, not 'no results'."""
+    monkeypatch.setattr(text_pivot, "_pace", lambda: None)
+    monkeypatch.setattr(
+        text_pivot,
+        "_get",
+        lambda url, params=None: _Response(
+            '<html><body><form id="challenge-form">anomaly</form></body></html>',
+            status=202,
+        ),
+    )
+
+    try:
+        text_pivot.search_duckduckgo("sports day", limit=10)
+    except text_pivot.SearchRefused as exc:
+        assert "bot check" in str(exc)
+    else:  # pragma: no cover - the assertion below is the point
+        raise AssertionError("a refused search must not look like an empty one")
+
+
+def test_duckduckgo_empty_page_without_challenge_is_just_no_results(monkeypatch):
+    monkeypatch.setattr(text_pivot, "_pace", lambda: None)
+    monkeypatch.setattr(
+        text_pivot,
+        "_get",
+        lambda url, params=None: _Response("<html><body>No results.</body></html>"),
+    )
+
+    assert text_pivot.search_duckduckgo("sports day", limit=10) == []
+
+
 def test_searxng_json_results_are_parsed(monkeypatch):
     monkeypatch.setattr(text_pivot, "_pace", lambda: None)
     monkeypatch.setattr(
@@ -91,13 +122,70 @@ def test_discover_prefers_the_local_searxng_instance(monkeypatch):
 
     def fake_searx(query, *, base_url, limit=20):
         calls.append(query)
-        return [{"url": "https://a.example/one", "title": "One"}]
+        return [{"url": "https://a.example/one", "title": "Sports day photos"}]
 
     monkeypatch.setattr(text_pivot, "search_searxng", fake_searx)
     report = text_pivot.discover("sports day", settings=settings)
     assert calls == ["sports day"]
     assert report["results"][0]["engine"] == "searxng"
     assert report["errors"] == []
+
+
+def test_a_refused_engine_falls_through_to_the_next_one(monkeypatch):
+    """DuckDuckGo's bot check must not end the search while another engine is on."""
+
+    def refused(*_args, **_kwargs):
+        raise text_pivot.SearchRefused("bot check")
+
+    def bing(query, *, limit=20):
+        return [{"url": "https://school.example/sports-day", "title": "Sports day"}]
+
+    monkeypatch.setattr(text_pivot, "search_duckduckgo", refused)
+    monkeypatch.setattr(text_pivot, "search_bing", bing)
+    report = text_pivot.discover(
+        "sports day", settings={"text_pivot_engines": "duckduckgo,bing"}
+    )
+
+    assert [item["url"] for item in report["results"]] == [
+        "https://school.example/sports-day"
+    ]
+    assert report["engine"] == "bing"
+    assert any("bot check" in error for error in report["errors"])
+
+
+def test_an_engine_that_ignores_the_words_is_not_used(monkeypatch):
+    """Bing answered 'Abraham Lincoln 1860 photograph' with pages about 'Abraham'."""
+
+    def degraded(query, *, limit=20):
+        return [
+            {"url": "https://en.wikipedia.org/wiki/Abraham", "title": "Abraham"},
+            {"url": "https://britannica.example/abraham", "title": "Abraham"},
+        ]
+
+    monkeypatch.setattr(text_pivot, "search_bing", degraded)
+    report = text_pivot.discover(
+        "Abraham Lincoln 1860 photograph", settings={"text_pivot_engines": "bing"}
+    )
+
+    assert report["results"] == []
+    assert any("not about the words" in error for error in report["errors"])
+
+
+def test_bing_redirect_links_are_unwrapped():
+    href = (
+        "https://www.bing.com/ck/a?!&amp;&amp;p=abc&amp;u=a1"
+        "aHR0cHM6Ly9zY2hvb2wuZXhhbXBsZS9nYWxsZXJ5&amp;ntb=1"
+    )
+    assert text_pivot._unwrap_bing(href) == "https://school.example/gallery"
+
+
+def test_relevance_guard_keeps_matching_results():
+    results = [{"url": "https://school.example/x", "title": "Sports day 2026 photos"}]
+    assert text_pivot.results_are_relevant("sports day", results)
+    assert text_pivot.results_are_relevant("sports day site:facebook.com", results)
+    assert not text_pivot.results_are_relevant(
+        "sports day", [{"url": "https://x.example", "title": "Unrelated"}]
+    )
 
 
 def test_discover_reports_search_errors_instead_of_raising(monkeypatch):
@@ -145,7 +233,7 @@ def test_api_lists_engines_and_refuses_empty_keywords(client):
     status = client.get("/api/text-pivot")
     assert status.status_code == 200
     keys = {engine["key"] for engine in status.json()["engines"]}
-    assert keys == {"duckduckgo", "searxng"}
+    assert keys == {"duckduckgo", "bing", "searxng"}
     assert "never uploaded" in status.json()["privacy"]
 
     refused = client.post("/api/text-pivot", json={"keywords": "  "})
@@ -157,7 +245,10 @@ def test_api_runs_a_text_pivot_and_queues_results(client, monkeypatch):
         text_pivot,
         "search_duckduckgo",
         lambda query, limit=20: [
-            {"url": "https://school.example/sports-day", "title": "Sports day"}
+            {
+                "url": "https://school.example/sports-day",
+                "title": "Little Sprouts Sports Day",
+            }
         ],
     )
     response = client.post(

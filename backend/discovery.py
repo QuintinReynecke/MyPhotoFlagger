@@ -410,6 +410,37 @@ def _host(url: str) -> str:
     return (urlparse(url).hostname or url)[:60]
 
 
+def _spread_by_site(
+    candidates: list[dict[str, Any]], cap: int, per_site: int
+) -> list[dict[str, Any]]:
+    """Take pages in turn from each site, so one domain cannot fill the scan.
+
+    Wikipedia link expansion used to hand back fifty pages of one domain, which
+    spent the whole budget inside a single site and made the scan look like it
+    only ever searched Wikipedia.
+    """
+    queues: dict[str, list[dict[str, Any]]] = {}
+    for entry in candidates:
+        queues.setdefault(_host(entry["url"]), []).append(entry)
+    chosen: list[dict[str, Any]] = []
+    counts: dict[str, int] = {}
+    hosts = list(queues)
+    while len(chosen) < cap:
+        progressed = False
+        for host in hosts:
+            if len(chosen) >= cap:
+                break
+            queue = queues[host]
+            if not queue or counts.get(host, 0) >= per_site:
+                continue
+            chosen.append(queue.pop(0))
+            counts[host] = counts.get(host, 0) + 1
+            progressed = True
+        if not progressed:
+            break
+    return chosen
+
+
 def entry_label(run: EngineRun, url: str) -> str:
     if platforms.image_from_url(url):
         return f"{run.name} · direct image"
@@ -417,7 +448,13 @@ def entry_label(run: EngineRun, url: str) -> str:
 
 
 def plural(count: int, noun: str) -> str:
-    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+    if count == 1:
+        return f"{count} {noun}"
+    if noun.endswith("y") and noun[-2:-1] not in "aeiou":
+        return f"{count} {noun[:-1]}ies"
+    if noun.endswith(("s", "ch", "sh", "x", "z")):
+        return f"{count} {noun}es"
+    return f"{count} {noun}s"
 
 
 @dataclass
@@ -675,6 +712,12 @@ class DiscoveryManager:
                         f" {plural(outcome.login_walls, 'site')} showed a login wall, "
                         "so only the public part was checked."
                     )
+                keyword_run = next((run for run in runs if run.key == "keywords"), None)
+                if keyword_run is not None and keyword_run.status == "error":
+                    message += (
+                        " The public web search did not run, so only the sites you "
+                        "saved and the links they lead to were checked."
+                    )
                 if status == "stopped":
                     message = f"Search stopped by you. {message}"
         except Exception as exc:  # pragma: no cover - defensive
@@ -851,6 +894,7 @@ class DiscoveryManager:
         cap: int | None = None,
     ) -> list[dict[str, Any]]:
         cap = int(cap or settings.get("discovery_max_pages", 40))
+        per_site = max(1, int(settings.get("max_pages_per_site", 8)))
         entries: list[dict[str, Any]] = []
         seen: set[str] = set()
         # The places the parent chose are scanned even when the engines propose
@@ -861,33 +905,22 @@ class DiscoveryManager:
                 continue
             seen.add(key)
             entries.append({**seed, "discovered_via": "saved"})
+        proposed: list[dict[str, Any]] = []
         for run in runs:
-            for url in run.pages:
+            for url in [*run.pages, *run.images]:
                 key = database.normalize_media_url(url)
                 if key in seen:
                     continue
                 seen.add(key)
-                entries.append(
+                proposed.append(
                     {
                         "label": entry_label(run, url),
                         "url": url,
                         "discovered_via": run.key,
                     }
                 )
-            for url in run.images:
-                key = database.normalize_media_url(url)
-                if key in seen:
-                    continue
-                seen.add(key)
-                entries.append(
-                    {
-                        "label": entry_label(run, url),
-                        "url": url,
-                        "discovered_via": run.key,
-                    }
-                )
-            if len(entries) >= cap:
-                break
+        room = max(0, cap - len(entries))
+        entries.extend(_spread_by_site(proposed, room, per_site))
         return entries[:cap]
 
     def _scan(

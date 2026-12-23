@@ -203,7 +203,7 @@ CREATE INDEX IF NOT EXISTS idx_faces_vault ON face_embeddings(vault_photo_id);
 CREATE INDEX IF NOT EXISTS idx_dismissed_vault ON dismissed(vault_photo_id);
 """
 
-SETTINGS_VERSION = 2
+SETTINGS_VERSION = 3
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     # Cosine similarity on 512-d InsightFace embeddings required to flag a face.
@@ -252,13 +252,17 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "face_model": "",
     # Text-only discovery: search pages for the parent's own keywords. No image
     # is ever uploaded; only the words the parent typed leave the machine.
-    "text_pivot_engines": "duckduckgo",
+    "text_pivot_engines": "duckduckgo,bing",
     "searxng_url": "",
     "text_pivot_max_results": 20,
     # One-button scan: how many search queries to fan out (one per platform) and
     # how many pages one scan may open in total.
     "scan_all_max_queries": 12,
     "scan_all_max_pages": 60,
+    # How many pages one site may contribute to a scan. Without a ceiling a
+    # single big site (a wiki, a forum) fills the whole budget through its own
+    # links and the scan never reaches anywhere else.
+    "max_pages_per_site": 8,
     # Same-site links followed away from a saved page, so a gallery index is
     # read without turning one scan into a crawl of the whole domain.
     "link_follow_depth": 2,
@@ -278,7 +282,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "sites_seeded": False,
     # Bumped when a shipped default is corrected, so existing installs pick the
     # correction up instead of keeping a value the parent never chose.
-    "settings_version": 2,
+    "settings_version": 3,
 }
 
 # Corrected shipped defaults: (previous default, new default). Applied once, and
@@ -289,6 +293,9 @@ SETTING_CORRECTIONS: dict[str, tuple[Any, Any]] = {
     "face_similarity_threshold": (0.55, 0.45),
     # 60 left most of a walked feed compared by hash only.
     "max_faces_per_page": (60, 400),
+    # One endpoint is not enough: DuckDuckGo refuses a datacenter address
+    # outright, so the shipped list has to carry a second engine to fall back to.
+    "text_pivot_engines": ("duckduckgo", "duckduckgo,bing"),
 }
 
 # The places KidGuard can look, in the order the parent sees them. `url` is the

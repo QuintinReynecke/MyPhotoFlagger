@@ -44,6 +44,36 @@ _RESULT_LINK = re.compile(
 )
 _TAG = re.compile(r"<[^>]+>")
 
+# What DuckDuckGo's bot check looks like. It answers 202 with an "anomaly" page
+# instead of results, which parses to zero links — indistinguishable from "no
+# results" unless it is named.
+_CHALLENGE_MARKERS = ("anomaly", "challenge-form", "are you a robot")
+
+
+class SearchRefused(RuntimeError):
+    """The engine answered with a bot check instead of search results."""
+
+
+class SearchIgnored(RuntimeError):
+    """The engine answered, but with results that are not about the words typed."""
+
+
+# Bing wraps every result in its own redirect; the real address is base64 in `u`.
+_BING_BLOCK = re.compile(
+    r'<li class="b_algo".*?<h2>\s*<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', re.I | re.S
+)
+_BING_U = re.compile(r"[?&]u=a1([^&]+)")
+
+# Words that say nothing about what the parent is looking for.
+_STOPWORDS = frozenset(
+    """
+    the and for with from this that was were are its his her their our your
+    about into over under after before during between
+    """.split()
+)
+_TOKEN = re.compile(r"[a-z0-9]{4,}")
+_SITE_OPERATOR = re.compile(r"site:\S+", re.I)
+
 
 def engines(settings: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     settings = settings or database.get_settings()
@@ -59,6 +89,12 @@ def engines(settings: dict[str, Any] | None = None) -> list[dict[str, Any]]:
             "name": "DuckDuckGo (HTML endpoint)",
             "needs_setup": False,
             "enabled": "duckduckgo" in configured,
+        },
+        {
+            "key": "bing",
+            "name": "Bing (HTML endpoint)",
+            "needs_setup": False,
+            "enabled": "bing" in configured,
         },
         {
             "key": "searxng",
@@ -142,7 +178,77 @@ def search_duckduckgo(query: str, *, limit: int = 20) -> list[dict[str, str]]:
         results.append({"url": url, "title": _clean(title)})
         if len(results) >= limit:
             break
+    if not results and _is_challenge(response):
+        raise SearchRefused(
+            "DuckDuckGo answered with a bot check instead of results, so this "
+            "search never happened. Try again in a few minutes, or point KidGuard "
+            "at your own SearXNG instance in Settings."
+        )
     return results
+
+
+def _is_challenge(response: Any) -> bool:
+    if getattr(response, "status_code", 200) == 202:
+        return True
+    body = (getattr(response, "text", "") or "").lower()
+    return any(marker in body for marker in _CHALLENGE_MARKERS)
+
+
+def search_bing(query: str, *, limit: int = 20) -> list[dict[str, str]]:
+    """Bing's HTML endpoint, used when DuckDuckGo turns the search away."""
+    _pace()
+    response = _get("https://www.bing.com/search", {"q": query})
+    response.raise_for_status()
+    results: list[dict[str, str]] = []
+    for href, title in _BING_BLOCK.findall(response.text):
+        url = _unwrap_bing(href)
+        if not url.startswith("http"):
+            continue
+        results.append({"url": url, "title": _clean(title)})
+        if len(results) >= limit:
+            break
+    return results
+
+
+def _unwrap_bing(href: str) -> str:
+    """Turn bing.com/ck/a?…&u=a1<base64> into the address it points at."""
+    if "bing.com/ck/a" not in href:
+        return href.replace("&amp;", "&")
+    match = _BING_U.search(href.replace("&amp;", "&"))
+    if not match:
+        return ""
+    import base64
+
+    raw = match.group(1)
+    padded = raw + "=" * (-len(raw) % 4)
+    try:
+        return base64.urlsafe_b64decode(padded).decode("utf-8", "replace")
+    except Exception:
+        return ""
+
+
+def query_tokens(query: str) -> list[str]:
+    """The words that must show up in a result for the search to be about it."""
+    cleaned = _SITE_OPERATOR.sub(" ", query or "").lower()
+    return [token for token in _TOKEN.findall(cleaned) if token not in _STOPWORDS]
+
+
+def results_are_relevant(query: str, results: list[dict[str, str]]) -> bool:
+    """Did the engine actually search for the words, or quietly answer another one?
+
+    A blocked or de-ranked endpoint can return a page of results for a shorter
+    query. Those pages would waste the whole scan budget, so an engine that
+    ignores most of the words is treated as having failed.
+    """
+    tokens = query_tokens(query)
+    if not tokens or not results:
+        return True
+    haystack = " ".join(
+        f"{item.get('title', '')} {item.get('url', '')}".lower() for item in results
+    )
+    found = sum(1 for token in tokens if token in haystack)
+    needed = 1 if len(tokens) == 1 else max(2, (len(tokens) + 1) // 2)
+    return found >= needed
 
 
 def search_searxng(
@@ -182,13 +288,31 @@ def discover(
     return discover_queries(queries, settings=settings, limit=limit)
 
 
+def _search_with(
+    key: str, query: str, settings: dict[str, Any], limit: int
+) -> list[dict[str, str]]:
+    if key == "searxng":
+        return search_searxng(
+            query, base_url=str(settings.get("searxng_url") or ""), limit=limit
+        )
+    if key == "bing":
+        return search_bing(query, limit=limit)
+    return search_duckduckgo(query, limit=limit)
+
+
 def discover_queries(
     queries: list[str],
     *,
     settings: dict[str, Any] | None = None,
     limit: int | None = None,
 ) -> dict[str, Any]:
-    """Run the configured engine over explicit query strings."""
+    """Run the search engines in turn until one answers the words honestly.
+
+    A single endpoint is not enough: DuckDuckGo answers a datacenter address with
+    a bot check, and Bing can reply with results for a shorter query. Both would
+    look like "no pages found", so each engine's output is checked against the
+    words before it is trusted, and the next engine is tried when it is not.
+    """
     settings = settings or database.get_settings()
     limit = int(limit or settings.get("text_pivot_max_results", 20))
     if not queries:
@@ -198,37 +322,58 @@ def discover_queries(
             "errors": ["No keywords were given, so nothing was searched."],
         }
 
-    configured = {engine["key"]: engine for engine in engines(settings)}
-    use_searx = configured["searxng"]["enabled"]
-    use_ddg = configured["duckduckgo"]["enabled"] or not use_searx
+    configured = [engine for engine in engines(settings) if engine["enabled"]]
+    if not configured:
+        return {
+            "queries": queries,
+            "results": [],
+            "errors": ["No search engine is switched on, so nothing was searched."],
+        }
 
-    results: list[dict[str, str]] = []
     errors: list[str] = []
-    seen: set[str] = set()
-    for query in queries:
-        try:
-            if use_searx:
-                found = search_searxng(
-                    query,
-                    base_url=str(settings.get("searxng_url") or ""),
-                    limit=limit,
-                )
-                engine = "searxng"
-            elif use_ddg:
-                found = search_duckduckgo(query, limit=limit)
-                engine = "duckduckgo"
-            else:
-                errors.append("No text-pivot engine is switched on.")
-                break
-        except Exception as exc:
-            errors.append(f"{query}: {type(exc).__name__}: {exc}")
-            continue
-        for item in found:
-            if item["url"] in seen:
+    for engine in configured:
+        results: list[dict[str, str]] = []
+        seen: set[str] = set()
+        refused: list[str] = []
+        ignored: list[str] = []
+        for query in queries:
+            try:
+                found = _search_with(engine["key"], query, settings, limit)
+            except SearchRefused as exc:
+                refused.append(str(exc))
                 continue
-            seen.add(item["url"])
-            results.append({**item, "query": query, "engine": engine})
-    return {"queries": queries, "results": results, "errors": errors}
+            except Exception as exc:
+                refused.append(f"{type(exc).__name__}: {exc}")
+                continue
+            if not results_are_relevant(query, found):
+                ignored.append(query)
+                continue
+            for item in found:
+                if item["url"] in seen:
+                    continue
+                seen.add(item["url"])
+                results.append({**item, "query": query, "engine": engine["key"]})
+        if results:
+            if ignored:
+                errors.append(
+                    f"{engine['name']} ignored the words in {len(ignored)} "
+                    f"search(es); those were skipped."
+                )
+            return {
+                "queries": queries,
+                "results": results,
+                "errors": errors,
+                "engine": engine["key"],
+                "engine_name": engine["name"],
+            }
+        for message in dict.fromkeys(refused):
+            errors.append(f"{engine['name']}: {message}")
+        if ignored:
+            errors.append(
+                f"{engine['name']} answered with results that were not about the "
+                f"words typed, so nothing from it was used."
+            )
+    return {"queries": queries, "results": [], "errors": errors}
 
 
 def queue_results(results: list[dict[str, str]]) -> list[dict[str, Any]]:

@@ -319,3 +319,26 @@ Flow: `POST /api/scan/all` → `DiscoveryManager` (thread) → discovery propose
   complaint that started this work.
 - Live tests are marked `live` (deselected by default): `pytest -m live backend/tests/test_deepwalk.py`
   reaches the real Pinterest/TikTok/gallery-dl endpoints.
+
+## Public web search (text pivot)
+
+- **A refused search is not an empty search.** DuckDuckGo's HTML endpoint answers this datacenter
+  address with HTTP 202 plus an `anomaly` challenge page, which parses to zero result links. That
+  used to look exactly like "no pages found"; `search_duckduckgo` now raises `SearchRefused` so the
+  scan reports that the search never happened.
+- **An engine that answers the wrong question is refused too.** `results_are_relevant()` requires
+  most of the typed words to appear in the returned titles/URLs. From this network Bing served pages
+  about "Abraham" for "Abraham Lincoln 1860 photograph" and about the car brand for
+  "Lincoln daguerreotype 1860"; trusting those would spend the whole scan budget on the wrong pages.
+- **Engines are a chain, not a choice.** `text_pivot_engines` is an ordered list (shipped default
+  `duckduckgo,bing`); `discover_queries` moves to the next engine when one refuses or is ignored and
+  reports the reason in `errors`. Never fall back to "0 results" when an engine was blocked.
+- **One site cannot eat the scan.** `max_pages_per_site` (default 8) plus `_spread_by_site()` take
+  pages one per host in turn. Wikipedia link expansion returned 50 of 60 pages in scan 38, which is
+  why a Lincoln scan looked like a Wikipedia-only scan and found nothing anywhere else.
+- **A page that holds the photo is the only proof of recall.** Network search cannot be validated
+  from a blocked address: check the matcher against a page known to contain the photos (the
+  `Abraham_Lincoln` article: 34 images compared, 7 distinct findings — 2 at 100 % pHash, 4 facial
+  53–74 %, 1 visual lead).
+- `plural()` in `discovery.py` handles "query"→"queries" and "match"→"matches"; use it for any
+  user-facing count instead of `f"{n} {noun}s"`.

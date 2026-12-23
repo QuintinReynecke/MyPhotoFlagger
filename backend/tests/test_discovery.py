@@ -273,6 +273,27 @@ def test_entries_are_deduplicated_and_capped():
     assert len(entries) == 1
 
 
+def test_one_site_cannot_fill_the_whole_scan():
+    """Wikipedia link expansion once handed back fifty pages and ate the budget."""
+    manager = discovery.DiscoveryManager()
+    wiki = [f"https://en.wikipedia.org/wiki/Page_{i}" for i in range(50)]
+    others = [
+        f"https://site{i}.example/gallery/{n}" for i in range(10) for n in range(3)
+    ]
+    run = discovery.EngineRun("expand", "Site expansion", pages=[*wiki, *others])
+
+    entries = manager._entries(
+        [run], {"discovery_max_pages": 20, "max_pages_per_site": 4}
+    )
+    hosts = [discovery._host(entry["url"]) for entry in entries]
+
+    assert len(entries) == 20
+    # Pages are taken one per site in turn, so Wikipedia gets its turn and then
+    # the scan moves on instead of reading the rest of the encyclopedia.
+    assert hosts.count("en.wikipedia.org") == 2
+    assert len(set(hosts)) == 11
+
+
 def test_engine_errors_never_raise():
     run = discovery.run_engine("nope", object())
     assert run.status == "error"
@@ -398,7 +419,9 @@ def test_scan_all_endpoint_needs_a_photo_and_a_reason(client):
 
 
 def test_scan_all_status_previews_the_queries_it_would_send(client):
-    body = client.put("/api/scan/all/keywords", json={"keywords": "Hilltop Primary"}).json()
+    body = client.put(
+        "/api/scan/all/keywords", json={"keywords": "Hilltop Primary"}
+    ).json()
     assert body["keywords"] == "Hilltop Primary"
     assert "Hilltop Primary site:facebook.com" in body["queries"]
     status = client.get("/api/scan/all").json()
@@ -454,7 +477,9 @@ def test_stop_is_reported_as_stopped_not_an_error(monkeypatch, face_a):
 
     monkeypatch.setattr(manager, "_discover", stop_immediately)
     scan_id = manager.start(
-        discovery.DiscoveryRequest(engines=["expand"], seed_urls=["http://127.0.0.1:9/"])
+        discovery.DiscoveryRequest(
+            engines=["expand"], seed_urls=["http://127.0.0.1:9/"]
+        )
     )
     deadline = time.time() + 30
     while manager.is_running() and time.time() < deadline:
