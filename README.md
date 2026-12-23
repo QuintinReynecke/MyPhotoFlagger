@@ -475,6 +475,10 @@ become scan targets alongside the sites you saved.
 - The model's suggestions and its search words are logged per scan (`Advisor's list of places`,
   `N place(s) suggested`), so you can see exactly what it proposed and whether it was any use.
 
+To try it with a local model, install [Ollama](https://ollama.com), run `ollama pull llama3.1`, then
+put `http://127.0.0.1:11434` and `llama3.1` in the two boxes. Nothing leaves the machine in that
+setup: the model, the prompt and the answer all stay on your computer.
+
 ### Face engine: two choices, both local
 
 | Engine | Vectors | Licence | When to pick it |
