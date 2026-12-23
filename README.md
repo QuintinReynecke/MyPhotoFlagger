@@ -464,3 +464,10 @@ Logs from `start.sh` are printed in the terminal; the backend also logs to it (`
 
 MIT — see [LICENSE](LICENSE). Use it, fork it, improve it, and keep children's photos on their
 parents' machines.
+
+**One licence detail matters before you use this commercially.** The code is MIT, but the
+pretrained face models it downloads (`buffalo_s`, `buffalo_l`) come from the InsightFace model zoo
+under a **non-commercial research licence**. Hash matching, the visual-similarity pack (DINOv2,
+Apache-2.0) and everything written in this repository are unaffected; only facial recognition via
+those InsightFace weights is restricted to non-commercial use. See [NOTICE.md](NOTICE.md) for the
+full list of third-party components.

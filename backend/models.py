@@ -83,8 +83,11 @@ FACE = _register(
             "buffalo_s is the fast default. buffalo_l finds smaller faces and separates "
             "similar-looking children better, at roughly 3x the CPU cost per image."
         ),
-        license="MIT (InsightFace model zoo, non-commercial research use)",
-        download_bytes=330_000_000,
+        license=(
+            "InsightFace code is MIT; the pretrained buffalo_s/buffalo_l models are "
+            "licensed for non-commercial research use only"
+        ),
+        download_bytes=315_000_000,
         source="https://github.com/deepinsight/insightface/tree/master/model_zoo",
         kind="insightface-face",
         cpu_note="InsightFace downloads it itself into ~/.insightface/models on first use.",
