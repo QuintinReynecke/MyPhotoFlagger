@@ -20,6 +20,8 @@ React/Vite/Tailwind dashboard. Nothing may leave the machine: no cloud APIs, no 
 - `backend/probe.py` — `POST /api/platforms/probe`: what an anonymous visitor can reach.
 - `backend/evidence.py` — evidence folders, verification locking, reports, zip bundles.
 - `backend/self_test.py` — in-app engine self-test (`POST /api/test-pipeline`).
+- `backend/session.py` — **the front page**: session uploads, `state()`, `start_quick_scan()`.
+  Uploads are ephemeral vault rows (`vault_photos.ephemeral = 1`) in `data/session/`.
 - `backend/paths.py` — every filesystem path (honours `KIDGUARD_DATA_DIR`, `KIDGUARD_DB_PATH`).
 - `frontend/src` — `App.jsx` shell + hash routing, `api.js` client, `components/*` per step.
 
@@ -70,6 +72,30 @@ Flow: `POST /api/discover` → `DiscoveryManager` (thread) → engines propose p
   ("already in your list"). Keep the numbers derived from the scanner outcome so they add up.
 - Tests (`tests/test_discovery.py`) cover sitemap expansion, the consent gate, bulk review/export
   and one full job through the real manager + Chromium against a local fixture site.
+
+## The one-button flow (front page)
+
+`QuickScan.jsx` → `POST /api/quick/photos` → `POST /api/quick/scan` → `session.start_quick_scan`
+→ `DiscoveryManager` with `DiscoveryRequest(purge_uploads=True)`.
+
+- **Uploads must not survive the search.** The photo is a real `vault_photos` row flagged
+  `ephemeral` so the matcher can use it unchanged, but `purge_uploads` deletes the row, its hashes,
+  faces and file when the job ends (also at startup, and on `DELETE /api/quick/photos`). Do not
+  "keep it cached for next time" — that breaks the promise on the front page.
+- **A finding outlives its photo.** `matches.vault_photo_id` is nullable (`ON DELETE SET NULL`) and
+  `matches.reference_rel` points at a copy of the reference photo the scanner writes into
+  `evidence/pending/`. `evidence.reference_path()` prefers that copy, so the side-by-side proof,
+  the report and the export bundle keep working after the upload is gone. Never read the reference
+  through `vault_photos` alone.
+- **Deleting a vault photo still deletes its findings** (`database.delete_vault_photo`) — that is
+  the explicit "remove this photo and what came from it" action. Ephemeral purging goes through
+  `purge_ephemeral_photos()` instead, which detaches instead of deleting.
+- **Dedupe for ephemeral references** cannot key on the photo id (it changes every session), so
+  `Scanner` also asks `database.find_match_by_site(image_url, page_url)` for ephemeral entries.
+- **Consent still gates the engines.** `session.engines_available()` returns `expand` only without
+  consent; with consent it returns `lens`, `yandex`, `expand`. The front page asks the consent
+  question once and can run a saved-sites-only search in the meantime — keep that escape hatch,
+  and keep telling the parent which of the two they got.
 
 ## Conventions and gotchas
 

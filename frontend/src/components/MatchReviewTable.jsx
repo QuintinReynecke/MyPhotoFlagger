@@ -43,7 +43,7 @@ function typeMeta(type) {
   return TYPE_META[type] || { label: type, tone: "neutral", icon: "image" };
 }
 
-export default function MatchReviewTable({ onChanged, highlightId }) {
+export default function MatchReviewTable({ onChanged, highlightId, embedded = false }) {
   const toast = useToast();
   const [matches, setMatches] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -198,8 +198,8 @@ export default function MatchReviewTable({ onChanged, highlightId }) {
   return (
     <div className="space-y-6">
       <SectionHeading
-        eyebrow="Proof"
-        title="Verify what was found"
+        eyebrow={embedded ? undefined : "Proof"}
+        title={embedded ? "Findings" : "Verify what was found"}
         description="Every finding shows who posted it, where it lives, and exactly why it matched. You make the final call."
         action={
           <div className="flex flex-wrap items-center gap-2">

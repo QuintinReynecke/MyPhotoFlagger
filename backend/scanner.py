@@ -12,6 +12,7 @@ import base64
 import json
 import logging
 import random
+import shutil
 import time
 import uuid
 from collections.abc import Callable
@@ -796,11 +797,13 @@ class Scanner:
                 self.log("info", f"{label}: skipping a previously dismissed image")
                 return None
 
-            existing = database.find_match_by_image(
-                int(match["vault_photo_id"]),
-                url,
-                snapshot.get("pageUrl") or entry["url"],
-            )
+            photo_id = int(match["vault_photo_id"])
+            page_url = snapshot.get("pageUrl") or entry["url"]
+            existing = database.find_match_by_image(photo_id, url, page_url)
+            if existing is None and (entry_for_match or {}).get("ephemeral"):
+                existing = database.find_match_by_site(
+                    url, page_url, exclude_photo_id=photo_id
+                )
             if existing:
                 self.outcome.duplicates += 1
                 self.log(
@@ -812,6 +815,7 @@ class Scanner:
             if screenshot_rel is None:
                 screenshot_rel = self._capture_screenshot(page, label)
             image_rel = self._save_matched_image(image)
+            reference_rel = self._save_reference(entry_for_match)
 
             record = database.add_match(
                 scan_id=self.scan_id,
@@ -831,6 +835,7 @@ class Scanner:
                 reason=match["reason"],
                 screenshot_rel=screenshot_rel,
                 image_rel=image_rel,
+                reference_rel=reference_rel,
                 platform=(capture or {}).get("platform", ""),
                 scan_url=(capture or {}).get("scan_url", ""),
                 capture_tier=(capture or {}).get("tier", ""),
@@ -841,7 +846,7 @@ class Scanner:
             self.log(
                 "match",
                 f"{label}: MATCH — {match['match_type']} ({match['confidence']:.1f}%) "
-                f"for vault photo #{match['vault_photo_id']} at {url}",
+                f"for {(entry_for_match or {}).get('filename') or 'your photo'} at {url}",
             )
             return screenshot_rel, face_budget
         finally:
@@ -923,6 +928,24 @@ class Scanner:
                 continue
         self.log("warn", f"{label}: could not capture the page screenshot")
         return None
+
+    def _save_reference(self, vault_entry: dict[str, Any] | None) -> str | None:
+        """Copy the reference photo beside the finding.
+
+        A quick scan deletes its upload when the scan ends, so the finding has
+        to carry the photo it was compared against or the proof is incomplete.
+        """
+        source = paths.from_rel((vault_entry or {}).get("rel_path"))
+        if source is None or not source.exists():
+            return None
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        target = (
+            paths.pending_evidence_dir()
+            / f"reference_{stamp}_{uuid.uuid4().hex[:8]}.jpg"
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+        return paths.to_rel(target)
 
     def _save_matched_image(self, image: Any) -> str:
         stamp = time.strftime("%Y%m%d_%H%M%S")

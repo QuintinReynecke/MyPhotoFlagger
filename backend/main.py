@@ -25,6 +25,7 @@ import platforms
 import probe as probe_module
 import scanner as scanner_module
 import self_test
+import session as session_module
 import vision_engine
 from fastapi import Body, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -275,6 +276,8 @@ def backfill_vault_index() -> dict[str, int]:
 async def lifespan(_: FastAPI):
     database.init_db()
     database.mark_interrupted_scans()
+    # Uploads only ever live for one search: a restart is the end of the session.
+    session_module.purge_uploads()
     threading.Thread(
         target=vision_engine.warm_up, name="kidguard-warmup", daemon=True
     ).start()
@@ -400,10 +403,20 @@ def _safe_filename(name: str) -> str:
     return cleaned[-80:]
 
 
-def _ingest_photo(source: Path, original_name: str) -> dict[str, Any]:
-    """Validate, normalize (strips EXIF), hash and embed a reference photo."""
+def _ingest_photo(
+    source: Path, original_name: str, *, ephemeral: bool = False
+) -> dict[str, Any]:
+    """Validate, normalize (strips EXIF), hash and embed a reference photo.
+
+    Ephemeral photos are the ones a quick scan uses and then deletes.
+    """
     photo_hash = vision_engine.compute_phash(vision_engine.load_image(source))
-    existing = database.find_vault_photo_by_hash(vision_engine.phash_to_hex(photo_hash))
+    # A session upload is only a duplicate of another session upload: the same
+    # picture may legitimately live in the long-term vault at the same time.
+    existing = database.find_vault_photo_by_hash(
+        vision_engine.phash_to_hex(photo_hash),
+        ephemeral=True if ephemeral else None,
+    )
     if existing:
         return {
             "added": False,
@@ -414,11 +427,13 @@ def _ingest_photo(source: Path, original_name: str) -> dict[str, Any]:
 
     stored_name = f"{uuid.uuid4().hex[:10]}_{_safe_filename(original_name)}"
     stored_name = str(Path(stored_name).with_suffix(".jpg"))
-    destination = paths.vault_dir() / stored_name
+    folder = paths.session_dir() if ephemeral else paths.vault_dir()
+    destination = folder / stored_name
     image = vision_engine.normalize_image(source, destination)
     analysis = vision_engine.analyze_image(destination, max_faces=10)
     record = database.add_vault_photo(
         filename=original_name,
+        ephemeral=ephemeral,
         rel_path=paths.to_rel(destination),
         phash=analysis.phash_hex,
         width=analysis.width,
@@ -557,9 +572,15 @@ def list_vault() -> dict[str, Any]:
 
 @app.post("/api/vault/upload")
 async def upload_photos(files: list[UploadFile] = File(...)) -> dict[str, Any]:
+    results = await _store_uploads(files, ephemeral=False)
+    return {"results": results, "vault": database.list_vault_photos()}
+
+
+async def _store_uploads(
+    files: list[UploadFile], *, ephemeral: bool
+) -> list[dict[str, Any]]:
     if not files:
         raise HTTPException(status_code=400, detail="No files received.")
-    results: list[dict[str, Any]] = []
 
     def process() -> list[dict[str, Any]]:
         processed: list[dict[str, Any]] = []
@@ -601,7 +622,11 @@ async def upload_photos(files: list[UploadFile] = File(...)) -> dict[str, Any]:
                 )
                 continue
             try:
-                processed.append(_ingest_photo(tmp_file, upload.filename or "photo"))
+                processed.append(
+                    _ingest_photo(
+                        tmp_file, upload.filename or "photo", ephemeral=ephemeral
+                    )
+                )
             except Exception as exc:
                 processed.append(
                     {
@@ -614,8 +639,7 @@ async def upload_photos(files: list[UploadFile] = File(...)) -> dict[str, Any]:
                 tmp_file.unlink(missing_ok=True)
         return processed
 
-    results = await run_in_threadpool(process)
-    return {"results": results, "vault": database.list_vault_photos()}
+    return await run_in_threadpool(process)
 
 
 @app.post("/api/vault/import-folder")
@@ -905,6 +929,55 @@ def stop_discovery() -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- #
+# One-button flow: upload photos, search, then forget the uploads
+# --------------------------------------------------------------------------- #
+class QuickConsent(BaseModel):
+    allow: bool
+
+
+class QuickScanOptions(BaseModel):
+    engines: list[str] | None = None
+
+
+@app.get("/api/quick")
+def quick_state() -> dict[str, Any]:
+    return session_module.state()
+
+
+@app.post("/api/quick/photos")
+async def quick_photos(files: list[UploadFile] = File(...)) -> dict[str, Any]:
+    results = await _store_uploads(files, ephemeral=True)
+    return {"results": results, **session_module.state()}
+
+
+@app.delete("/api/quick/photos")
+def quick_clear_photos() -> dict[str, Any]:
+    session_module.purge_uploads()
+    return session_module.state()
+
+
+@app.post("/api/quick/consent")
+def quick_consent(payload: QuickConsent) -> dict[str, Any]:
+    database.update_settings({"allow_photo_upload_for_search": payload.allow})
+    return session_module.state()
+
+
+@app.post("/api/quick/scan")
+def quick_scan(payload: QuickScanOptions | None = None) -> dict[str, Any]:
+    try:
+        scan_id = session_module.start_quick_scan(payload.engines if payload else None)
+    except session_module.QuickScanError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"scan_id": scan_id, **session_module.state()}
+
+
+@app.post("/api/quick/stop")
+def quick_stop() -> dict[str, Any]:
+    stopped = session_module.stop_quick_scan()
+    return {"stopped": stopped, **session_module.state()}
+
+
+# --------------------------------------------------------------------------- #
 # Matches & evidence
 # --------------------------------------------------------------------------- #
 @app.get("/api/matches")
@@ -915,12 +988,7 @@ def list_matches(
     matches = database.list_matches(status=status, include_hidden=include_hidden)
     enriched = []
     for match in matches:
-        photo = database.get_vault_photo(int(match["vault_photo_id"])) or {}
-        match["reference"] = {
-            "photo_id": photo.get("id"),
-            "filename": photo.get("filename"),
-            "face_count": photo.get("face_count", 0),
-        }
+        match["reference"] = _reference_info(match)
         screenshot = paths.from_rel(match.get("screenshot_rel"))
         found = paths.from_rel(match.get("image_rel"))
         match["has_screenshot"] = bool(screenshot and screenshot.exists())
@@ -935,14 +1003,19 @@ def get_match(match_id: int) -> dict[str, Any]:
     match = database.get_match(match_id)
     if not match:
         raise HTTPException(status_code=404, detail="Match not found.")
-    photo = database.get_vault_photo(int(match["vault_photo_id"])) or {}
-    match["reference"] = {
+    match["reference"] = _reference_info(match)
+    return {"match": match}
+
+
+def _reference_info(match: dict[str, Any]) -> dict[str, Any]:
+    photo = database.get_vault_photo(match.get("vault_photo_id")) or {}
+    return {
         "photo_id": photo.get("id"),
-        "filename": photo.get("filename"),
+        "filename": photo.get("filename") or "the photo you uploaded",
         "face_count": photo.get("face_count", 0),
         "phash": photo.get("phash"),
+        "copied": bool(match.get("reference_rel")),
     }
-    return {"match": match}
 
 
 def _apply_review(match: dict[str, Any], status: str) -> dict[str, Any]:
@@ -959,7 +1032,7 @@ def _apply_review(match: dict[str, Any], status: str) -> dict[str, Any]:
     if status == "false_positive":
         database.add_dismissal(
             match_id=match_id,
-            vault_photo_id=int(match["vault_photo_id"]),
+            vault_photo_id=int(match["vault_photo_id"] or 0),
             found_phash=_found_phash(match),
             image_url=match["image_url"],
             page_url=match["page_url"],
@@ -1053,12 +1126,15 @@ def match_evidence(
     if not match:
         raise HTTPException(status_code=404, detail="Match not found.")
     if kind == "reference":
-        photo = database.get_vault_photo(int(match["vault_photo_id"]))
-        if not photo:
+        photo = database.get_vault_photo(match.get("vault_photo_id"))
+        if photo:
+            return FileResponse(_thumb_path(photo), media_type="image/jpeg")
+        copied = evidence.reference_path(match)
+        if copied is None or not copied.exists():
             raise HTTPException(
-                status_code=404, detail="Reference photo is no longer in the vault."
+                status_code=404, detail="The reference photo for this finding is gone."
             )
-        return FileResponse(_thumb_path(photo), media_type="image/jpeg")
+        return FileResponse(copied, media_type="image/jpeg")
     if kind == "bundle":
         if match["status"] != "verified":
             raise HTTPException(

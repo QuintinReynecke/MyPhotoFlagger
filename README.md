@@ -98,49 +98,66 @@ roughly 1.5 GB of disk space; every later start takes a couple of seconds.
 
 **Step 4 — add a photo and let it look**
 
-1. **Photo vault** → *Add photos* (or drag a folder's worth of photos in).
-2. **Find online** → pick the photo, leave **Site expansion** ticked, press **Search now**. This
-   needs no consent and no watchlist: give it a site to expand if you have one.
-3. Want the big indexes too? Read the consent box, turn it on, then tick **Google Lens** /
-   **Yandex Images** and search again. The photo goes to that provider; matching still happens at
-   home.
-4. **Matches** → review each finding side by side and mark it.
+1. Drag a photo of your child onto the front page. It is used for this one search and deleted
+   straight afterwards.
+2. Press **Scan the internet**. The first time, answer the one-time question about showing the
+   photo to the image search engines (or say no to only re-check sites you saved yourself).
+3. Read **What was found**: who posted it, where, the side-by-side comparison, and the confidence
+   score. Mark each finding *verified leak* or *false positive*.
 
-Prefer to name the pages yourself? **Watchlist** → add a public URL with a label you recognise,
-then **Scan** → **Run Scan Now**. Both routes land in the same evidence table.
-
-Not sure the engines work on your machine? Press **Run engine self-test** in the Scan tab first.
-It exercises the real pHash and facial engines on generated images — nothing leaves the machine.
+Nothing else is required. Everything voluntary lives under **More options**: sites to check again,
+an optional long-term photo vault, the hands-on scan controls, and the engine self-test. Press
+**Run engine self-test** there if you want to prove the pHash and facial engines work on your
+machine first — it uses generated images, so nothing leaves the computer.
 
 ## 4. Using the app
 
-**Find online (start here)** — the flow the app is built around:
+**The front page is the whole workflow.** One photo in, one button, findings out.
 
 ```
-Upload a photo  →  Getting sources  →  Scanning sources  →  Flagged sources
+Add a photo  →  Scan the internet  →  What was found
 ```
 
-1. Pick one or more vault photos (or leave it on *all* — photos are only ever used for the engines
-   you switch on).
-2. Choose where to look. Three engines ship today:
+1. **Add a photo of your child.** Drag one in or pick it from disk. It is written to a temporary
+   session folder, never to the vault, and it is deleted the moment the search ends — the page
+   tells you when that has happened. Nothing is kept but the evidence for what was found.
+2. **Press *Scan the internet*.** That is the only button you need. KidGuard asks the image search
+   engines where the photo appears (Google Lens and Yandex), opens what they return, adds the sites
+   you saved under *More options → Saved sites*, and compares every picture it finds with yours —
+   on this computer, with the local matcher.
+3. **Read *What was found*.** Each finding shows who posted it, where, a side-by-side comparison
+   and a confidence score. Mark it *verified leak*, *false positive*, or leave it pending.
 
-   | Engine | Uploads the photo? | What it reaches |
-   | --- | --- | --- |
-   | **Google Lens** | Yes, to Google | Google's image index: blog posts, news, public social posts, cached copies |
-   | **Yandex Images** | Yes, to Yandex | A different index that often still holds re-posts Lens has dropped |
-   | **Site expansion** | No — nothing leaves the computer | More public galleries on a site you already watch, found through its `sitemap.xml` and its own links |
+The first time you press the button, KidGuard asks one question: may it show the photo to the image
+search engines? They can only answer if they have the picture. Say no and KidGuard still checks the
+sites you saved yourself, and says so instead of pretending it searched the whole internet. You can
+change the answer later under *More options → Watchlist scan*.
 
-3. The two upload engines stay locked until you turn on **Send the chosen photo to the search
-   engines**. That switch is the honest trade-off: an image index can only answer if it has the
-   photo. With it off, only site expansion runs, and the app says so.
-4. The job then runs as one background task with three visible stages — *finding sources*,
-   *checking sources*, *done* — and every proposed page is opened and judged by the local matcher.
-   Engine results, logins walls, captchas and empty answers are all reported in the activity log.
-5. Findings land in **Matches** with a "found by …" badge, so you always know which engine proposed
-   the page. A photo you already have on file is counted as "already in your list" rather than
-   duplicated.
+Findings are unaffected by the deletion of your upload: each one keeps its own copy of the reference
+photo, the found image and the full-page screenshot in `data/evidence/`. That copy is the proof and
+is what the export bundle ships.
 
-**Photo vault (Step 1)** — reference photos of your child. Each photo stores a 64-bit pHash and,
+**Everything else lives under *More options*** — nothing there is required for the flow above:
+
+- **Saved sites** — public pages to check again on every scan: a daycare gallery, a club page, a
+  public profile, a blog. Pasted links are recognised as Facebook / Instagram / TikTok / X / Reddit /
+  Pinterest / YouTube and labelled with that platform. Each row reports its last scan:
+  `Last scan OK`, `Partial scan – login notice`, `Login wall – partial scan`, `Opened, no images`,
+  `Could not open page`, or `Not scanned yet`.
+- **Saved photos** — an optional long-term vault of reference photos. Use it if you want a fixed set
+  of photos that every scan compares against; the front page does not need it. Each photo stores a
+  64-bit pHash and, when a face is detected, 512-d facial embeddings. The magnifier opens the manual
+  reverse-image-search helper (Google Lens / Yandex / Bing / TinEye / DuckDuckGo in *your* browser,
+  no upload by KidGuard).
+- **Watchlist scan** — the older, hands-on controls: scan every saved site, check one pasted link,
+  check what an anonymous visitor can reach on a platform, compare one pasted image address, reuse
+  your own login kept on this computer, tune match sensitivity, install accuracy packs, look at
+  source health, and run the engine self-test.
+- **Find online** — the discovery flow with the engine list exposed, if you want to pick engines or
+  seed sites by hand.
+- **All findings** — the same verification table, on its own page.
+
+**Photo vault (More options → Saved photos)** — optional long-term reference photos of your child. Each photo stores a 64-bit pHash and,
 when a face is detected, 512-d facial embeddings. A card shows how many faces were indexed.
 The magnifier button opens the manual reverse-image-search helper: it opens Google Lens / Yandex /
 Bing / TinEye / DuckDuckGo in *your* browser and you drag the photo in yourself — KidGuard never
@@ -148,14 +165,14 @@ uploads anything on that path. Use it when you want to look with your own accoun
 online** when you want KidGuard to do the searching and collect the evidence. The trash button
 removes the photo and any findings that depended on it.
 
-**Watchlist (Step 2)** — public pages to check: a daycare gallery, a sports club page, a public
+**Watchlist (More options → Saved sites)** — public pages to check: a daycare gallery, a sports club page, a public
 profile, a blog. Pasted links are recognised as Facebook / Instagram / TikTok / X / Reddit /
 Pinterest / YouTube and labelled with that platform. Each row shows the last scan status:
 `Last scan OK`, `Partial scan – login notice`, `Login wall – partial scan`,
 `Opened, no images`, `Could not open page`, or `Not scanned yet`. Pause an entry with the switch,
 or run just that page with **Scan now**.
 
-**Scan (Step 3)** —
+**Scan (More options → Watchlist scan)** —
 
 - **Run Scan Now** scans every active watchlist entry.
 - **Check a link right now** scans a single pasted URL without adding it to the watchlist.
@@ -173,7 +190,7 @@ or run just that page with **Scan now**.
 - **Run engine self-test** also proves that a rotated, mirrored and trimmed copy is caught, and
   exercises the visual pack when it is installed.
 
-**Matches (Step 4)** — the verification table. Every row shows *who* (account/domain/watchlist
+**Matches (front page, and More options → All findings)** — the verification table. Every row shows *who* (account/domain/watchlist
 label, platform and how it was captured), *where* (page title, clickable page and image URLs,
 timestamp), *visual proof*
 (vault photo next to the found image, plus the full-page screenshot), and *why* (match type,
@@ -420,6 +437,12 @@ about 40 seconds and need `playwright install chromium` to have been run once.
 | `POST` | `/api/discover` | Start an automatic search (`photo_ids`, `engines`, `seed_urls`) — 409 with a reason when consent or a vault photo is missing. |
 | `GET` | `/api/discover/status` | Live stage, per-engine results and log for the automatic search. |
 | `POST` | `/api/discover/stop` | Stop after the current page. |
+| `GET` | `/api/quick` | Front-page state: session uploads, consent flag, engine list, live search snapshot. |
+| `POST` | `/api/quick/photos` | Multipart photo upload used for one search, never saved to the vault. |
+| `DELETE` | `/api/quick/photos` | Delete the session uploads now (findings keep their own copies). |
+| `POST` | `/api/quick/consent` | `{"allow": true\|false}` — may KidGuard show the photo to the image search engines. |
+| `POST` | `/api/quick/scan` | The one-button search; uploads are deleted when it finishes. |
+| `POST` | `/api/quick/stop` | Stop the running search. |
 | `GET` | `/api/matches?status=…` | Findings (`all`, `pending`, `verified`, `false_positive`). |
 | `GET` / `PATCH` / `DELETE` | `/api/matches/{id}` | Read, review (`{"status": …}`) or delete a finding. |
 | `GET` | `/api/matches/{id}/evidence?kind=reference\|matched\|screenshot\|bundle` | Evidence files; `bundle` requires `verified` (409 otherwise). |
@@ -448,6 +471,7 @@ kidguard-local/
 │   ├── database.py         # SQLite schema + CRUD
 │   ├── vision_engine.py    # pHash, InsightFace embeddings, matching rules
 │   ├── discovery.py        # Find online: reverse-image + expansion engines, background job
+│   ├── session.py          # One-button flow: uploads that are deleted after the search
 │   ├── scanner.py          # Playwright scanner, image fetch, evidence capture
 │   ├── platforms.py        # Per-platform scan plans (Facebook/Instagram/TikTok/…)
 │   ├── browser.py          # Browser launch, session handling, network filters

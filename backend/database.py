@@ -28,19 +28,20 @@ CREATE TABLE IF NOT EXISTS vault_photos (
     height INTEGER NOT NULL,
     face_count INTEGER NOT NULL DEFAULT 0,
     byte_size INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    ephemeral INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS vault_hashes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    vault_photo_id INTEGER NOT NULL REFERENCES vault_photos(id) ON DELETE CASCADE,
+    vault_photo_id INTEGER REFERENCES vault_photos(id) ON DELETE SET NULL,
     phash TEXT NOT NULL,
     kind TEXT NOT NULL DEFAULT 'original'
 );
 
 CREATE TABLE IF NOT EXISTS visual_embeddings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    vault_photo_id INTEGER NOT NULL REFERENCES vault_photos(id) ON DELETE CASCADE,
+    vault_photo_id INTEGER REFERENCES vault_photos(id) ON DELETE SET NULL,
     variant TEXT NOT NULL DEFAULT 'original',
     embedding BLOB NOT NULL,
     created_at TEXT NOT NULL
@@ -48,7 +49,7 @@ CREATE TABLE IF NOT EXISTS visual_embeddings (
 
 CREATE TABLE IF NOT EXISTS face_embeddings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    vault_photo_id INTEGER NOT NULL REFERENCES vault_photos(id) ON DELETE CASCADE,
+    vault_photo_id INTEGER REFERENCES vault_photos(id) ON DELETE SET NULL,
     embedding BLOB NOT NULL,
     det_score REAL NOT NULL DEFAULT 0,
     bbox TEXT NOT NULL DEFAULT '[]',
@@ -84,7 +85,7 @@ CREATE TABLE IF NOT EXISTS scans (
 CREATE TABLE IF NOT EXISTS matches (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     scan_id INTEGER REFERENCES scans(id) ON DELETE SET NULL,
-    vault_photo_id INTEGER NOT NULL REFERENCES vault_photos(id) ON DELETE CASCADE,
+    vault_photo_id INTEGER REFERENCES vault_photos(id) ON DELETE SET NULL,
     watchlist_id INTEGER REFERENCES watchlist(id) ON DELETE SET NULL,
     watchlist_label TEXT NOT NULL DEFAULT '',
     account_name TEXT NOT NULL DEFAULT '',
@@ -99,6 +100,7 @@ CREATE TABLE IF NOT EXISTS matches (
     reason TEXT NOT NULL DEFAULT '',
     screenshot_rel TEXT,
     image_rel TEXT,
+    reference_rel TEXT,
     status TEXT NOT NULL DEFAULT 'pending',
     discovered_at TEXT NOT NULL,
     reviewed_at TEXT,
@@ -222,14 +224,16 @@ def init_db() -> None:
 def _migrate(conn: sqlite3.Connection) -> None:
     """Add columns introduced after the first release without losing data."""
     additions = {
+        "watchlist": (("platform", "TEXT NOT NULL DEFAULT ''"),),
+        "vault_photos": (("ephemeral", "INTEGER NOT NULL DEFAULT 0"),),
         "matches": (
             ("platform", "TEXT NOT NULL DEFAULT ''"),
             ("scan_url", "TEXT NOT NULL DEFAULT ''"),
             ("capture_tier", "TEXT NOT NULL DEFAULT ''"),
             ("visual_similarity", "REAL"),
             ("discovered_via", "TEXT NOT NULL DEFAULT ''"),
+            ("reference_rel", "TEXT"),
         ),
-        "watchlist": (("platform", "TEXT NOT NULL DEFAULT ''"),),
     }
     for table, columns in additions.items():
         existing = {
@@ -239,6 +243,69 @@ def _migrate(conn: sqlite3.Connection) -> None:
         for name, ddl in columns:
             if name not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+    _migrate_match_photos_nullable(conn)
+
+
+def _migrate_match_photos_nullable(conn: sqlite3.Connection) -> None:
+    """Let a finding outlive the photo it was found from.
+
+    Quick scans never keep their uploads, so ``vault_photo_id`` must be
+    nullable. SQLite cannot drop NOT NULL in place, hence the rebuild.
+    """
+    info = conn.execute("PRAGMA table_info(matches)").fetchall()
+    columns = {row["name"]: row for row in info}
+    if "vault_photo_id" not in columns or not columns["vault_photo_id"]["notnull"]:
+        return
+    conn.executescript(
+        """
+        CREATE TABLE matches_rebuilt (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            scan_id INTEGER REFERENCES scans(id) ON DELETE SET NULL,
+            vault_photo_id INTEGER REFERENCES vault_photos(id) ON DELETE SET NULL,
+            watchlist_id INTEGER REFERENCES watchlist(id) ON DELETE SET NULL,
+            watchlist_label TEXT NOT NULL DEFAULT '',
+            account_name TEXT NOT NULL DEFAULT '',
+            page_title TEXT NOT NULL DEFAULT '',
+            page_url TEXT NOT NULL,
+            domain TEXT NOT NULL DEFAULT '',
+            image_url TEXT NOT NULL,
+            match_type TEXT NOT NULL,
+            confidence REAL NOT NULL,
+            phash_distance INTEGER NOT NULL DEFAULT 64,
+            face_similarity REAL,
+            reason TEXT NOT NULL DEFAULT '',
+            screenshot_rel TEXT,
+            image_rel TEXT,
+            reference_rel TEXT,
+            status TEXT NOT NULL DEFAULT 'pending',
+            discovered_at TEXT NOT NULL,
+            reviewed_at TEXT,
+            evidence_dir TEXT,
+            bundle_rel TEXT,
+            platform TEXT NOT NULL DEFAULT '',
+            scan_url TEXT NOT NULL DEFAULT '',
+            capture_tier TEXT NOT NULL DEFAULT '',
+            visual_similarity REAL,
+            discovered_via TEXT NOT NULL DEFAULT ''
+        );
+        INSERT INTO matches_rebuilt (
+            id, scan_id, vault_photo_id, watchlist_id, watchlist_label, account_name,
+            page_title, page_url, domain, image_url, match_type, confidence,
+            phash_distance, face_similarity, reason, screenshot_rel, image_rel,
+            status, discovered_at, reviewed_at, evidence_dir, bundle_rel, platform,
+            scan_url, capture_tier, visual_similarity, discovered_via
+        )
+        SELECT
+            id, scan_id, vault_photo_id, watchlist_id, watchlist_label, account_name,
+            page_title, page_url, domain, image_url, match_type, confidence,
+            phash_distance, face_similarity, reason, screenshot_rel, image_rel,
+            status, discovered_at, reviewed_at, evidence_dir, bundle_rel, platform,
+            scan_url, capture_tier, visual_similarity, discovered_via
+        FROM matches;
+        DROP TABLE matches;
+        ALTER TABLE matches_rebuilt RENAME TO matches;
+        """
+    )
 
 
 def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -333,14 +400,26 @@ def add_vault_photo(
     byte_size: int,
     faces: Iterable[dict[str, Any]],
     hashes: dict[str, int] | None = None,
+    ephemeral: bool = False,
 ) -> dict[str, Any]:
     faces = list(faces)
     now = utcnow()
     with connect() as conn:
         cur = conn.execute(
-            "INSERT INTO vault_photos (filename, rel_path, phash, width, height, face_count, byte_size, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (filename, rel_path, phash, width, height, len(faces), byte_size, now),
+            "INSERT INTO vault_photos"
+            " (filename, rel_path, phash, width, height, face_count, byte_size, created_at, ephemeral)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                filename,
+                rel_path,
+                phash,
+                width,
+                height,
+                len(faces),
+                byte_size,
+                now,
+                1 if ephemeral else 0,
+            ),
         )
         photo_id = int(cur.lastrowid)
         for kind, value in (hashes or {"original": int(phash, 16)}).items():
@@ -374,7 +453,9 @@ def list_vault_photos() -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
-def get_vault_photo(photo_id: int) -> dict[str, Any] | None:
+def get_vault_photo(photo_id: int | None) -> dict[str, Any] | None:
+    if not photo_id:
+        return None
     with connect() as conn:
         return _row(
             conn.execute(
@@ -383,13 +464,48 @@ def get_vault_photo(photo_id: int) -> dict[str, Any] | None:
         )
 
 
-def find_vault_photo_by_hash(phash: str) -> dict[str, Any] | None:
+def find_vault_photo_by_hash(
+    phash: str, *, ephemeral: bool | None = None
+) -> dict[str, Any] | None:
+    query = "SELECT * FROM vault_photos WHERE phash = ?"
+    params: list[Any] = [phash]
+    if ephemeral is not None:
+        query += " AND ephemeral = ?"
+        params.append(1 if ephemeral else 0)
     with connect() as conn:
-        return _row(
+        return _row(conn.execute(query + " ORDER BY id", params).fetchone())
+
+
+def list_ephemeral_photos() -> list[dict[str, Any]]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM vault_photos WHERE ephemeral = 1 ORDER BY id"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def purge_ephemeral_photos() -> dict[str, Any]:
+    """Forget the uploads a quick scan was given, keeping its findings.
+
+    Findings point at their own copy of the reference photo, introduced when
+    the match was recorded, so detaching them here loses no evidence.
+    """
+    photos = list_ephemeral_photos()
+    if not photos:
+        return {"photos": 0, "matches_detached": 0}
+    detached = 0
+    with connect() as conn:
+        for photo in photos:
+            cur = conn.execute(
+                "UPDATE matches SET vault_photo_id = NULL WHERE vault_photo_id = ?",
+                (photo["id"],),
+            )
+            detached += cur.rowcount or 0
             conn.execute(
-                "SELECT * FROM vault_photos WHERE phash = ?", (phash,)
-            ).fetchone()
-        )
+                "DELETE FROM dismissed WHERE vault_photo_id = ?", (photo["id"],)
+            )
+            conn.execute("DELETE FROM vault_photos WHERE id = ?", (photo["id"],))
+    return {"photos": len(photos), "matches_detached": detached}
 
 
 def delete_vault_photo(photo_id: int) -> dict[str, Any] | None:
@@ -397,6 +513,9 @@ def delete_vault_photo(photo_id: int) -> dict[str, Any] | None:
     if not photo:
         return None
     with connect() as conn:
+        # Deleting a photo from the vault takes its findings with it. Quick-scan
+        # uploads go through purge_ephemeral_photos instead, which keeps them.
+        conn.execute("DELETE FROM matches WHERE vault_photo_id = ?", (photo_id,))
         conn.execute("DELETE FROM vault_photos WHERE id = ?", (photo_id,))
         conn.execute("DELETE FROM dismissed WHERE vault_photo_id = ?", (photo_id,))
     return photo
@@ -464,13 +583,15 @@ def vault_index() -> list[dict[str, Any]]:
     index: dict[int, dict[str, Any]] = {}
     with connect() as conn:
         for row in conn.execute(
-            "SELECT id, phash, filename, face_count FROM vault_photos"
+            "SELECT id, phash, filename, face_count, rel_path, ephemeral FROM vault_photos"
         ):
             index[row["id"]] = {
                 "id": row["id"],
                 "phash": row["phash"],
                 "filename": row["filename"],
                 "face_count": row["face_count"],
+                "rel_path": row["rel_path"],
+                "ephemeral": bool(row["ephemeral"]),
                 "embeddings": [],
                 "phashes": [],
                 "visual_vectors": [],
@@ -669,6 +790,7 @@ def add_match(**fields: Any) -> dict[str, Any]:
         "capture_tier",
         "visual_similarity",
         "discovered_via",
+        "reference_rel",
     }
     payload = {key: fields.get(key) for key in columns}
     for key in (
@@ -743,6 +865,27 @@ def find_match_by_image(
             (vault_photo_id, page_url),
         ).fetchall()
     for row in rows:
+        if normalize_media_url(row["image_url"]) == target:
+            return _row(row)
+    return None
+
+
+def find_match_by_site(
+    image_url: str, page_url: str, exclude_photo_id: int | None = None
+) -> dict[str, Any] | None:
+    """Duplicate check that does not depend on which upload found it.
+
+    Quick scans delete their uploads, so the same leak re-found next session
+    arrives with a fresh photo id; the URL pair is what actually identifies it.
+    """
+    target = normalize_media_url(image_url)
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM matches WHERE page_url = ? ORDER BY id", (page_url,)
+        ).fetchall()
+    for row in rows:
+        if exclude_photo_id is not None and row["vault_photo_id"] == exclude_photo_id:
+            continue
         if normalize_media_url(row["image_url"]) == target:
             return _row(row)
     return None

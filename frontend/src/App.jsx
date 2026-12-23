@@ -2,17 +2,36 @@ import { useCallback, useEffect, useState } from "react";
 import { api, relativeTime } from "./api";
 import DiscoverPanel from "./components/DiscoverPanel";
 import MatchReviewTable from "./components/MatchReviewTable";
+import QuickScan from "./components/QuickScan";
 import ScanRunner from "./components/ScanRunner";
 import VaultManager from "./components/VaultManager";
 import WatchlistManager from "./components/WatchlistManager";
 import { Badge, Icon, ToastProvider, useToast } from "./components/ui";
 
+const HOME = {
+  id: "home",
+  label: "Scan a photo",
+  icon: "search",
+  hint: "Add a photo, press go",
+};
+
 const SECTIONS = [
-  { id: "vault", label: "Photo vault", icon: "image", hint: "Approved photos of your child" },
-  { id: "find", label: "Find online", icon: "search", hint: "Search the web for a photo" },
-  { id: "watchlist", label: "Watchlist", icon: "globe", hint: "Public pages to check" },
-  { id: "scan", label: "Scan", icon: "radar", hint: "Run a local scan" },
-  { id: "matches", label: "Matches", icon: "flag", hint: "Verify what was found" },
+  HOME,
+  {
+    id: "more",
+    label: "More options",
+    icon: "folder",
+    hint: "Saved sites, self-test, history",
+  },
+];
+
+/* The optional tools. Reachable, but never in the parent's way. */
+const EXTRAS = [
+  { id: "watchlist", label: "Saved sites", icon: "globe" },
+  { id: "vault", label: "Saved photos", icon: "image" },
+  { id: "scan", label: "Watchlist scan", icon: "radar" },
+  { id: "find", label: "Find online", icon: "search" },
+  { id: "matches", label: "All findings", icon: "flag" },
 ];
 
 function Brand() {
@@ -59,11 +78,63 @@ function NavButton({ section, active, count, onClick }) {
   );
 }
 
-const SECTION_IDS = SECTIONS.map((item) => item.id);
+const EXTRA_IDS = EXTRAS.map((item) => item.id);
 
 function sectionFromHash() {
   const value = window.location.hash.replace("#", "");
-  return SECTION_IDS.includes(value) ? value : "vault";
+  if (value === "more" || EXTRA_IDS.includes(value)) return value;
+  return "home";
+}
+
+function MoreOptions({ section, navigate, health, onScanFinished, onMatchFound, refreshStats }) {
+  const active = EXTRA_IDS.includes(section) ? section : "watchlist";
+  return (
+    <div className="space-y-5">
+      <div>
+        <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-ink-faint">Optional</p>
+        <h1 className="mt-1 font-display text-3xl tracking-tight text-ink">More options</h1>
+        <p className="mt-2 max-w-2xl text-sm leading-relaxed text-ink-soft">
+          You do not need any of this to scan a photo. These are the extra tools: sites you want
+          checked again, the self-test, and the full history.
+        </p>
+      </div>
+
+      <div className="scrollbar-thin flex gap-1.5 overflow-x-auto pb-1">
+        {EXTRAS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => navigate(item.id)}
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[13px] font-semibold transition-colors ${
+              active === item.id
+                ? "border-brand bg-brand text-paper"
+                : "border-line bg-white text-ink-soft hover:border-brand/30"
+            }`}
+          >
+            <Icon name={item.icon} className="size-3.5" />
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      {active === "watchlist" ? (
+        <WatchlistManager onScanQueued={() => navigate("scan")} />
+      ) : active === "vault" ? (
+        <VaultManager onChanged={refreshStats} />
+      ) : active === "scan" ? (
+        <ScanRunner
+          health={health}
+          onScanQueued={() => navigate("scan")}
+          onScanFinished={onScanFinished}
+          onMatchFound={() => navigate("matches")}
+        />
+      ) : active === "find" ? (
+        <DiscoverPanel onNavigate={navigate} onMatchFound={refreshStats} />
+      ) : (
+        <MatchReviewTable onChanged={refreshStats} />
+      )}
+    </div>
+  );
 }
 
 function Dashboard() {
@@ -128,9 +199,7 @@ function Dashboard() {
   );
 
   const counts = {
-    vault: stats?.vault_photos || 0,
-    watchlist: stats?.active_watchlist || 0,
-    matches: stats?.pending_matches || 0,
+    home: stats?.pending_matches || 0,
   };
   const faceReady = health?.engine?.face?.available;
 
@@ -203,27 +272,34 @@ function Dashboard() {
         </header>
 
         <main className="mx-auto w-full max-w-6xl px-4 py-7 sm:px-6 lg:px-10 lg:py-10">
-          {section === "vault" ? (
-            <VaultManager onChanged={refreshStats} />
-          ) : section === "find" ? (
-            <DiscoverPanel onNavigate={navigate} onMatchFound={refreshStats} />
-          ) : section === "watchlist" ? (
-            <WatchlistManager onScanQueued={() => navigate("scan")} />
-          ) : section === "scan" ? (
-            <ScanRunner
+          {section === "home" ? (
+            <QuickScan onMatchFound={refreshStats} />
+          ) : (
+            <MoreOptions
+              section={section}
+              navigate={navigate}
               health={health}
-              onScanQueued={() => navigate("scan")}
               onScanFinished={handleScanFinished}
               onMatchFound={() => navigate("matches")}
+              refreshStats={refreshStats}
             />
-          ) : (
-            <MatchReviewTable onChanged={refreshStats} />
           )}
 
           <footer className="mt-12 border-t border-line pt-5 text-[11px] leading-relaxed text-ink-faint">
             <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="font-semibold text-ink-soft">KidGuard Local · Phase 1</span>
               <span>Detection and evidence logging only — no automatic reporting.</span>
+            </p>
+            <p className="mt-2">
+              Saved sites, the engine self-test and the full history live under{" "}
+              <button
+                type="button"
+                onClick={() => navigate("watchlist")}
+                className="font-semibold text-brand underline decoration-brand/30 underline-offset-2 hover:decoration-brand"
+              >
+                More options
+              </button>
+              .
             </p>
             <p className="mt-1">
               {health?.data_dir ? (

@@ -151,7 +151,7 @@ export default function ScanRunner({ health, onScanQueued, onScanFinished, onMat
   return (
     <div className="space-y-6">
       <SectionHeading
-        eyebrow="Step 3"
+        eyebrow="Optional scan"
         title="Run a scan"
         description="KidGuard opens each public page in a hidden browser on this computer, scrolls it, and compares every visible photo with your vault."
         action={

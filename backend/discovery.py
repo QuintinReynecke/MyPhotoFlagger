@@ -506,11 +506,17 @@ def entry_label(run: EngineRun, url: str) -> str:
     return f"{run.name} · {_host(url)}"
 
 
+def plural(count: int, noun: str) -> str:
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
 @dataclass
 class DiscoveryRequest:
     photo_ids: list[int] | None = None
     engines: list[str] | None = None
     seed_urls: list[str] | None = None
+    # One-button searches never keep the photo they were given.
+    purge_uploads: bool = False
 
 
 class DiscoveryManager:
@@ -655,7 +661,7 @@ class DiscoveryManager:
 
         self._thread = threading.Thread(
             target=self._worker,
-            args=(scan_id, settings, chosen, engines, seeds),
+            args=(scan_id, settings, chosen, engines, seeds, request.purge_uploads),
             name=f"kidguard-discover-{scan_id}",
             daemon=True,
         )
@@ -684,6 +690,7 @@ class DiscoveryManager:
         photos: list[dict[str, Any]],
         engines: list[str],
         seeds: list[str],
+        purge_uploads: bool = False,
     ) -> None:
         runs: list[EngineRun] = []
         status = "completed"
@@ -702,13 +709,18 @@ class DiscoveryManager:
             if outcome is not None:
                 status = outcome.status
                 message = (
-                    f"{len(runs)} engine(s) proposed {len(entries)} source(s); "
-                    f"checked {outcome.images_scanned} image(s) — "
-                    f"{outcome.matches_found} new finding(s)"
+                    f"Checked {plural(outcome.pages_scanned, 'page')} and "
+                    f"{plural(outcome.images_scanned, 'photo')} — "
+                    f"{plural(outcome.matches_found, 'new finding')}"
                 )
                 if outcome.duplicates:
                     message += f", {outcome.duplicates} already in your list"
                 message += "."
+                if outcome.login_walls:
+                    message += (
+                        f" {plural(outcome.login_walls, 'site')} showed a login wall, "
+                        "so only the public part was checked."
+                    )
         except Exception as exc:  # pragma: no cover - defensive
             status = "error"
             message = f"Search failed: {type(exc).__name__}: {exc}"
@@ -742,6 +754,20 @@ class DiscoveryManager:
             )
             with self._lock:
                 self._scanner = None
+            if purge_uploads:
+                photos = database.list_ephemeral_photos()
+                database.purge_ephemeral_photos()
+                for photo in photos:
+                    path = paths.from_rel(photo.get("rel_path"))
+                    if path is not None:
+                        path.unlink(missing_ok=True)
+                if photos:
+                    self.add_log(
+                        "info",
+                        f"Deleted the {plural(len(photos), 'photo')} you uploaded — "
+                        "only the evidence for the findings below is kept.",
+                    )
+                self._set(uploads_deleted=True)
 
     def _discover(
         self,

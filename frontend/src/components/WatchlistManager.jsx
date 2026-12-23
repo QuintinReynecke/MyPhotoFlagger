@@ -145,7 +145,7 @@ export default function WatchlistManager({ onScanQueued }) {
   return (
     <div className="space-y-6">
       <SectionHeading
-        eyebrow="Step 2"
+        eyebrow="Saved sites"
         title="Public pages to watch"
         description="Add public profiles, school or daycare galleries, club pages and blogs. Only pages anyone can open without an account work reliably."
       />

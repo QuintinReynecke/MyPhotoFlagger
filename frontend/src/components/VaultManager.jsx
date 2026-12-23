@@ -120,7 +120,7 @@ export default function VaultManager({ onChanged }) {
   return (
     <div className="space-y-6">
       <SectionHeading
-        eyebrow="Step 1"
+        eyebrow="Saved photos"
         title="Your child's photo vault"
         description="Add the photos you have already posted or shared. KidGuard uses them as the reference for every scan."
         action={<Badge tone="brand" icon="lock">100% local storage</Badge>}

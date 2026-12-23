@@ -31,9 +31,22 @@ def case_id(match: dict[str, Any]) -> str:
     return f"KIDGUARD-MATCH-{int(match['id']):06d}"
 
 
+def reference_path(match: dict[str, Any]) -> Path | None:
+    """The photo this finding was compared against.
+
+    Quick scans delete their upload afterwards, so a finding carries its own
+    copy; older findings still point at a photo in the vault.
+    """
+    copied = paths.from_rel(match.get("reference_rel"))
+    if copied is not None and copied.exists():
+        return copied
+    photo = database.get_vault_photo(match.get("vault_photo_id")) or {}
+    return paths.from_rel(photo.get("rel_path"))
+
+
 def build_metadata(match: dict[str, Any]) -> dict[str, Any]:
-    photo = database.get_vault_photo(int(match["vault_photo_id"])) or {}
-    reference = paths.from_rel(photo.get("rel_path"))
+    photo = database.get_vault_photo(match.get("vault_photo_id")) or {}
+    reference = reference_path(match)
     matched = paths.from_rel(match.get("image_rel"))
     screenshot = paths.from_rel(match.get("screenshot_rel"))
     return {
@@ -45,8 +58,8 @@ def build_metadata(match: dict[str, Any]) -> dict[str, Any]:
             "No photo, URL or metadata was uploaded to any cloud service."
         ),
         "child_reference_photo": {
-            "vault_photo_id": match["vault_photo_id"],
-            "filename": photo.get("filename"),
+            "vault_photo_id": match.get("vault_photo_id"),
+            "filename": photo.get("filename") or "upload used for this scan",
             "perceptual_hash": photo.get("phash"),
             "faces_detected": photo.get("face_count"),
             "sha256": sha256_of(reference) if reference else None,
@@ -182,8 +195,9 @@ def lock_verified_evidence(match: dict[str, Any]) -> dict[str, Any]:
 
     _copy_if_exists(match.get("screenshot_rel"), target_dir / "screenshot.png")
     _copy_if_exists(match.get("image_rel"), target_dir / "matched_image.jpg")
-    photo = database.get_vault_photo(int(match["vault_photo_id"])) or {}
-    _copy_if_exists(photo.get("rel_path"), target_dir / "reference_photo.jpg")
+    reference = reference_path(match)
+    if reference is not None:
+        _copy_if_exists(paths.to_rel(reference), target_dir / "reference_photo.jpg")
 
     fresh = database.get_match(int(match["id"])) or match
     fresh["status"] = "verified"
