@@ -3,6 +3,15 @@
 Local-only child-photo monitoring MVP. FastAPI + SQLite + InsightFace (CPU) + pHash backend,
 React/Vite/Tailwind dashboard. Nothing may leave the machine: no cloud APIs, no telemetry.
 
+## Working rules
+
+- **Push after every change.** The moment a change is verified (lint, tests, build green — or the
+  failure is understood and written down), commit it and `git push origin HEAD:main`. Work that only
+  exists on disk is not backed up, so do not batch several stages into one late push; several small
+  commits are better. Say in the reply what was pushed.
+- Run `.venv/bin/ruff check backend`, `.venv/bin/python -m pytest -q` and `cd frontend && npm run
+  build` before pushing anything that touches the backend or the UI.
+
 ## Layout
 
 - `backend/main.py` — FastAPI app, `ScanManager` (thread + in-memory progress), SPA static serving.
@@ -14,6 +23,7 @@ React/Vite/Tailwind dashboard. Nothing may leave the machine: no cloud APIs, no 
 - `backend/discovery.py` — **Find online**: engine registry (`lens`, `yandex`, `expand`), consent
   gate, sitemap/link expansion, and `DiscoveryManager` (one background job: discover → scan).
 - `backend/scanner.py` — Playwright scan loop: scroll, collect `<img>`, download, match, evidence.
+- `backend/sources.py` — the site roster: default sites, add/clear/restore, per-row status.
 - `backend/platforms.py` — per-platform scan plans + HTML/JSON image extraction (Facebook,
   Instagram, TikTok, X, Reddit, Pinterest, YouTube, generic web), login-wall signals, account hints.
 - `backend/browser.py` — Chromium launch/context, own-session profile + cookies, media/font routing.
