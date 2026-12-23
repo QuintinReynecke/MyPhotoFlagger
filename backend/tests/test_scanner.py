@@ -1,0 +1,270 @@
+"""End-to-end scanner tests against a real local website (headless Chromium)."""
+
+from __future__ import annotations
+
+import functools
+import http.server
+import threading
+from pathlib import Path
+
+import database
+import paths
+import pytest
+import scanner
+import vision_engine
+from PIL import Image, ImageEnhance
+
+pytest.importorskip("playwright.sync_api")
+
+
+class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args, **kwargs):
+        pass
+
+
+@pytest.fixture(scope="module")
+def site_images(tmp_path_factory, request):
+    """Build the images once per module, then serve them from a local server."""
+    fixtures = (
+        Path(request.fspath).parent / "fixtures" if hasattr(request, "fspath") else None
+    )
+    return fixtures
+
+
+def _build_site(root: Path, face_a: Path, face_b: Path) -> None:
+    (root / "photos").mkdir(parents=True)
+    (root / "icons").mkdir(parents=True)
+    base = vision_engine.load_image(face_a)
+    other = vision_engine.load_image(face_b)
+
+    # 1. A resized / re-compressed copy -> pHash match
+    base.resize((base.width // 2, base.height // 2), Image.LANCZOS).save(
+        root / "photos" / "leak_edited.jpg", quality=72
+    )
+    # 2. A cropped copy that also loads lazily -> pHash match
+    base.crop(
+        (int(base.width * 0.03), int(base.height * 0.03), base.width, base.height)
+    ).save(root / "photos" / "lazy.jpg", quality=80)
+    # 3. A strongly cropped copy -> pHash too far, face match expected
+    base.crop(
+        (int(base.width * 0.15), int(base.height * 0.15), base.width, base.height)
+    ).save(root / "photos" / "face_only.jpg", quality=88)
+    # 4. A different child -> must not match
+    other.resize((other.width // 2, other.height // 2), Image.LANCZOS).save(
+        root / "photos" / "other_child.jpg", quality=80
+    )
+    # 5. A CSS background image that is a brightness-shifted copy -> pHash match
+    ImageEnhance.Brightness(base).enhance(1.05).save(
+        root / "photos" / "background.jpg", quality=80
+    )
+    # 6. A tiny logo that must be skipped
+    Image.new("RGB", (60, 60), (10, 200, 120)).save(root / "icons" / "logo.png")
+
+
+def _index_html() -> str:
+    return """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Daycare Photo Gallery</title>
+  <meta property="og:site_name" content="Little Sprouts Daycare">
+</head>
+<body>
+  <div role="dialog" aria-label="Cookie dialog" style="position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:99999;padding:40px">
+    <button aria-label="Close">x</button>
+    <p>We value your privacy. Accept all cookies.</p>
+  </div>
+  <h1>Little Sprouts Daycare</h1>
+  <a href="/about">About us</a>
+  <img src="photos/leak_edited.jpg" width="400" height="500" alt="sports day">
+  <img src="photos/lazy.jpg" data-src="photos/lazy.jpg" width="300" height="380" alt="lazy loaded">
+  <img src="photos/face_only.jpg" width="420" height="520" alt="group photo">
+  <img src="photos/other_child.jpg" width="360" height="460" alt="another child">
+  <img src="icons/logo.png" width="60" height="60" alt="logo">
+  <div style="width:600px;height:700px;background-image:url('photos/background.jpg');background-size:cover"></div>
+  <a href="photos/leak_edited.jpg">open full size</a>
+</body>
+</html>
+"""
+
+
+def _login_wall_html() -> str:
+    return """<!doctype html>
+<html><head><title>Profile - Example Social</title></head>
+<body>
+  <h1>Example Social</h1>
+  <p>Log in to continue. Please log in to see more photos from this profile.</p>
+  <img src="photos/leak_edited.jpg" width="400" height="500" alt="photo">
+</body></html>
+"""
+
+
+@pytest.fixture
+def site(tmp_path, face_a, face_b):
+    root = tmp_path / "site"
+    root.mkdir()
+    _build_site(root, face_a, face_b)
+    (root / "index.html").write_text(_index_html(), encoding="utf-8")
+    (root / "login_wall.html").write_text(_login_wall_html(), encoding="utf-8")
+
+    handler = functools.partial(_QuietHandler, directory=str(root))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.fixture
+def vaulted_child(face_a):
+    from main import _ingest_photo
+
+    result = _ingest_photo(face_a, "child_reference.jpg")
+    assert result["added"] is True
+    return result["photo"]
+
+
+def _scan(entry: dict, *, settings_override: dict | None = None) -> scanner.Scanner:
+    settings = database.get_settings()
+    settings.update({"page_delay_min": 0, "page_delay_max": 0, "scroll_steps": 0})
+    settings.update(settings_override or {})
+    scan_id = database.create_scan(1)
+    runner = scanner.Scanner(
+        settings=settings,
+        vault_index=database.vault_index(),
+        scan_id=scan_id,
+        log=lambda level, message: None,
+        stop_event=threading.Event(),
+    )
+    runner.run([entry])
+    return runner
+
+
+def test_scan_finds_matches_and_saves_evidence(site, vaulted_child):
+    entry = database.add_watchlist_entry("Local Daycare Blog", f"{site}/index.html")
+    settings = database.get_settings()
+
+    scan_id = database.create_scan(1)
+    logs: list[tuple[str, str]] = []
+    runner = scanner.Scanner(
+        settings={
+            **settings,
+            "page_delay_min": 0,
+            "page_delay_max": 0,
+            "scroll_steps": 1,
+        },
+        vault_index=database.vault_index(),
+        scan_id=scan_id,
+        log=lambda level, message: logs.append((level, message)),
+        stop_event=threading.Event(),
+    )
+    outcome = runner.run([entry])
+
+    assert outcome.status == "completed"
+    assert outcome.pages_scanned == 1
+    assert outcome.images_scanned >= 4
+    assert outcome.matches_found >= 3
+
+    matches = database.list_matches(status="all")
+    assert len(matches) == outcome.matches_found
+    types = {match["match_type"] for match in matches}
+    assert "edited" in types or "exact" in types
+    assert "facial" in types, types
+
+    urls = " ".join(match["image_url"] for match in matches)
+    assert "logo.png" not in urls
+    assert "other_child.jpg" not in urls
+
+    for match in matches:
+        assert match["page_url"].startswith("http://127.0.0.1")
+        assert match["account_name"] == "Little Sprouts Daycare"
+        assert match["page_title"] == "Daycare Photo Gallery"
+        assert match["domain"] == "127.0.0.1"
+        assert match["vault_photo_id"] == vaulted_child["id"]
+        assert match["status"] == "pending"
+        screenshot = paths.from_rel(match["screenshot_rel"])
+        found = paths.from_rel(match["image_rel"])
+        assert screenshot and screenshot.exists() and screenshot.stat().st_size > 5000
+        assert found and found.exists() and found.stat().st_size > 1000
+        assert "%" not in match["reason"] or "similarity" in match["reason"]
+
+    assert any(level == "match" for level, _ in logs)
+    assert any("dismissed a popup" in message for _, message in logs)
+    # Temp download cache must be empty again.
+    assert list(paths.tmp_scan_dir().glob("candidate_*")) == []
+
+    stored = database.get_watchlist_entry(entry["id"])
+    assert stored["last_scan_status"] == "ok"
+    assert stored["last_scanned_at"] is not None
+
+
+def test_login_wall_is_reported_as_partial_scan(site, vaulted_child):
+    entry = database.add_watchlist_entry(
+        "Login wall profile", f"{site}/login_wall.html"
+    )
+    _scan(entry)
+
+    stored = database.get_watchlist_entry(entry["id"])
+    assert stored["last_scan_status"] == "login_wall"
+    assert "Login wall encountered - partial scan" in stored["last_scan_message"]
+
+
+def test_unreachable_url_is_recorded_as_error(tmp_path, vaulted_child):
+    entry = database.add_watchlist_entry("Dead link", "http://127.0.0.1:9/nowhere")
+    runner = _scan(entry, settings_override={"page_delay_min": 0, "page_delay_max": 0})
+    stored = database.get_watchlist_entry(entry["id"])
+    assert stored["last_scan_status"] == "error"
+    assert stored["last_scan_message"]
+    assert runner.outcome.matches_found == 0
+
+
+def test_repeated_scan_does_not_duplicate_findings(site, vaulted_child):
+    entry = database.add_watchlist_entry("Repeatable blog", f"{site}/index.html")
+    first = _scan(entry)
+    assert first.outcome.matches_found >= 3
+    rows_after_first = len(database.list_matches(status="all"))
+
+    second = _scan(entry)
+    assert second.outcome.matches_found == 0
+    assert len(database.list_matches(status="all")) == rows_after_first
+    # The same image on a *different* page is still a separate, relevant finding.
+    other_entry = database.add_watchlist_entry("Second blog", f"{site}/login_wall.html")
+    third = _scan(other_entry)
+    assert third.outcome.matches_found >= 1
+    assert len(database.list_matches(status="all")) > rows_after_first
+
+
+def test_false_positive_is_ignored_on_the_next_scan(site, vaulted_child):
+    entry = database.add_watchlist_entry("Repeat scan blog", f"{site}/index.html")
+    first = _scan(entry)
+    assert first.outcome.matches_found >= 3
+
+    for match in database.list_matches(status="all"):
+        from main import _found_phash
+
+        database.add_dismissal(
+            match_id=match["id"],
+            vault_photo_id=int(match["vault_photo_id"]),
+            found_phash=_found_phash(match),
+            image_url=match["image_url"],
+            page_url=match["page_url"],
+        )
+        database.update_match(
+            match["id"], status="false_positive", reviewed_at=database.utcnow()
+        )
+
+    second = _scan(entry)
+    assert second.outcome.matches_found == 0
+    assert len(database.list_matches(status="all")) == first.outcome.matches_found
+
+
+def test_image_cap_and_min_dimension_settings(site, vaulted_child):
+    entry = database.add_watchlist_entry("Capped scan", f"{site}/index.html")
+    runner = _scan(
+        entry, settings_override={"max_images_per_page": 1, "min_image_dimension": 300}
+    )
+    assert runner.outcome.images_scanned <= 1

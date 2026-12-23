@@ -1,0 +1,11 @@
+# KidGuard Local — backend dependencies (all open source, all local)
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.30,<1.0
+python-multipart>=0.0.9
+pillow>=10.3
+imagehash>=4.3.1
+numpy>=1.26
+playwright>=1.48
+# Local face detection + 512-d embeddings on the CPU (no GPU, no cloud).
+insightface>=0.7.3
+onnxruntime>=1.18

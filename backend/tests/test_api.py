@@ -1,0 +1,393 @@
+"""HTTP API tests, including a full scan → review → evidence-bundle flow."""
+
+from __future__ import annotations
+
+import functools
+import http.server
+import io
+import json
+import threading
+import time
+import zipfile
+from pathlib import Path
+
+import database
+import paths
+import pytest
+import vision_engine
+from PIL import Image
+
+
+class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args, **kwargs):
+        pass
+
+
+def _upload(client, path: Path, filename: str | None = None):
+    payload = path.read_bytes()
+    return client.post(
+        "/api/vault/upload",
+        files=[("files", (filename or path.name, payload, "image/jpeg"))],
+    )
+
+
+@pytest.fixture
+def matching_site(tmp_path, face_a, face_b):
+    root = tmp_path / "api_site"
+    root.mkdir()
+    base = vision_engine.load_image(face_a)
+    base.resize((base.width // 2, base.height // 2), Image.LANCZOS).save(
+        root / "leak.jpg", quality=75
+    )
+    vision_engine.load_image(face_b).save(root / "someone_else.jpg", quality=80)
+    (root / "index.html").write_text(
+        """<!doctype html><html><head><title>Class Trip Photos</title>
+        <meta property="og:site_name" content="Riverdale Primary"></head><body>
+        <h1>Riverdale Primary</h1>
+        <img src="leak.jpg" width="400" height="500" alt="trip">
+        <img src="someone_else.jpg" width="360" height="460" alt="other">
+        </body></html>""",
+        encoding="utf-8",
+    )
+    handler = functools.partial(_QuietHandler, directory=str(root))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}/index.html"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_health_reports_local_engine(client):
+    response = client.get("/api/health")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["engine"]["phash"]["available"] is True
+    assert body["engine"]["face"]["provider"] == "CPUExecutionProvider"
+    assert Path(body["data_dir"]).exists()
+
+
+def test_settings_roundtrip_and_validation(client):
+    assert client.get("/api/settings").json()["phash_hamming_threshold"] == 10
+    updated = client.put(
+        "/api/settings", json={"face_similarity_threshold": 0.7}
+    ).json()
+    assert updated["face_similarity_threshold"] == 0.7
+    assert client.get("/api/settings").json()["face_similarity_threshold"] == 0.7
+    assert client.put("/api/settings", json={"nonsense": 1}).status_code in (400, 422)
+
+
+def test_stats_starts_empty(client):
+    body = client.get("/api/stats").json()
+    assert body["vault_photos"] == 0
+    assert body["pending_matches"] == 0
+
+
+def test_vault_upload_detects_faces_and_rejects_duplicates(client, face_a):
+    response = _upload(client, face_a, "child.jpg")
+    body = response.json()
+    assert response.status_code == 200
+    result = body["results"][0]
+    assert result["added"] is True
+    assert result["faces"] >= 1
+    assert len(body["vault"]) == 1
+
+    photo = body["vault"][0]
+    assert photo["face_count"] >= 1
+    assert photo["width"] > 0
+    stored = paths.from_rel(photo["rel_path"])
+    assert stored.exists() and stored.suffix == ".jpg"
+
+    duplicate = _upload(client, face_a, "child_again.jpg").json()["results"][0]
+    assert duplicate["added"] is False
+    assert duplicate["reason"] == "duplicate"
+
+    unsupported = io.BytesIO(b"not an image")
+    bad = client.post(
+        "/api/vault/upload", files=[("files", ("notes.txt", b"hello", "text/plain"))]
+    ).json()["results"][0]
+    assert bad["added"] is False
+    assert "Unsupported" in bad["reason"]
+
+    broken = client.post(
+        "/api/vault/upload",
+        files=[("files", ("broken.jpg", b"not really a jpeg", "image/jpeg"))],
+    ).json()["results"][0]
+    assert broken["added"] is False
+
+    listing = client.get("/api/vault").json()
+    assert listing["privacy"] == "100% Local Storage: Photos never leave your device."
+    assert len(listing["photos"]) == 1
+    assert unsupported is not None
+
+
+def test_vault_images_and_reverse_search(client, face_a):
+    photo = _upload(client, face_a).json()["vault"][0]
+    thumb = client.get(f"/api/vault/{photo['id']}/image?variant=thumb")
+    assert thumb.status_code == 200 and thumb.headers["content-type"] == "image/jpeg"
+    assert len(thumb.content) > 1000
+    full = client.get(f"/api/vault/{photo['id']}/image?variant=full")
+    assert full.status_code == 200 and len(full.content) > len(thumb.content)
+    assert client.get("/api/vault/9999/image").status_code == 404
+
+    search = client.get(f"/api/vault/{photo['id']}/reverse-search").json()
+    engine_ids = {engine["id"] for engine in search["engines"]}
+    assert {"google_lens", "yandex", "bing", "tineye", "duckduckgo"} <= engine_ids
+    assert all(engine["url"].startswith("https://") for engine in search["engines"])
+
+
+def test_vault_folder_import(client, tmp_path, face_a, face_b):
+    folder = tmp_path / "photos"
+    (folder / "nested").mkdir(parents=True)
+    (folder / "one.jpg").write_bytes(face_a.read_bytes())
+    (folder / "nested" / "two.jpg").write_bytes(face_b.read_bytes())
+    (folder / "notes.txt").write_text("ignore me", encoding="utf-8")
+
+    body = client.post("/api/vault/import-folder", json={"path": str(folder)}).json()
+    assert len(body["results"]) == 2
+    assert all(item["added"] for item in body["results"])
+    assert len(client.get("/api/vault").json()["photos"]) == 2
+
+    only_top = client.post(
+        "/api/vault/import-folder", json={"path": str(folder), "recursive": False}
+    ).json()
+    assert all(item["reason"] == "duplicate" for item in only_top["results"])
+
+    missing = client.post(
+        "/api/vault/import-folder", json={"path": str(tmp_path / "nope")}
+    )
+    assert missing.status_code == 400
+
+
+def test_watchlist_crud(client):
+    created = client.post(
+        "/api/watchlist", json={"label": "Grandma FB", "url": "facebook.com/grandma"}
+    ).json()
+    entry = created["entry"]
+    assert entry["url"] == "https://facebook.com/grandma"
+    assert entry["active"] == 1
+
+    assert (
+        client.post(
+            "/api/watchlist",
+            json={"label": "Dup", "url": "https://facebook.com/grandma"},
+        ).status_code
+        == 409
+    )
+    assert (
+        client.post(
+            "/api/watchlist", json={"label": "Bad", "url": "not a url"}
+        ).status_code
+        == 400
+    )
+
+    patched = client.patch(
+        f"/api/watchlist/{entry['id']}", json={"active": False, "label": "Renamed"}
+    ).json()
+    assert patched["entry"]["active"] == 0
+    assert patched["entry"]["label"] == "Renamed"
+
+    assert len(client.get("/api/watchlist").json()["entries"]) == 1
+    assert client.delete(f"/api/watchlist/{entry['id']}").json()["deleted"] is True
+    assert client.delete(f"/api/watchlist/{entry['id']}").status_code == 404
+    assert (
+        client.patch("/api/watchlist/12345", json={"active": True}).status_code == 404
+    )
+
+
+def test_scan_requires_urls_and_vault(client):
+    assert client.post("/api/scans/run", json={}).status_code == 400
+    client.post("/api/watchlist", json={"label": "Blog", "url": "https://example.com"})
+    response = client.post("/api/scans/run", json={})
+    assert response.status_code == 409
+    assert "reference photo" in response.json()["detail"].lower()
+    assert client.post("/api/scans/stop").json()["stopped"] is False
+
+
+def test_scan_input_validation(client, face_a):
+    _upload(client, face_a)
+    assert (
+        client.post(
+            "/api/scans/run", json={"urls": [{"label": "x", "url": "ht!tp:bad"}]}
+        ).status_code
+        == 400
+    )
+
+
+def test_full_scan_review_and_evidence_bundle(client, matching_site, face_a):
+    _upload(client, face_a)
+    entry = client.post(
+        "/api/watchlist", json={"label": "School page", "url": matching_site}
+    ).json()["entry"]
+
+    started = client.post("/api/scans/run", json={"watchlist_ids": [entry["id"]]})
+    assert started.status_code == 200
+    assert started.json()["scan_id"] > 0
+
+    deadline = time.time() + 90
+    status = {}
+    while time.time() < deadline:
+        status = client.get("/api/scans/status").json()
+        if status["state"] != "running":
+            break
+        time.sleep(0.5)
+    assert status["state"] == "finished", status
+    assert status["images_scanned"] >= 2
+    assert status["matches_found"] >= 1
+
+    matches = client.get("/api/matches").json()["matches"]
+    assert len(matches) == status["matches_found"]
+    match = matches[0]
+    assert match["status"] == "pending"
+    assert match["account_name"] == "Riverdale Primary"
+    assert match["page_title"] == "Class Trip Photos"
+    assert match["match_type"] in {"exact", "edited"}
+    assert match["has_image"] is True
+    assert match["has_screenshot"] is True
+    assert "%" not in match["reason"] or "similarity" in match["reason"]
+
+    # Evidence endpoints
+    assert (
+        client.get(f"/api/matches/{match['id']}/evidence?kind=matched").status_code
+        == 200
+    )
+    assert (
+        client.get(f"/api/matches/{match['id']}/evidence?kind=screenshot").status_code
+        == 200
+    )
+    assert (
+        client.get(f"/api/matches/{match['id']}/evidence?kind=reference").status_code
+        == 200
+    )
+
+    # The bundle is a legal-style artifact: only available once a human verifies it.
+    pending_bundle = client.get(f"/api/matches/{match['id']}/evidence?kind=bundle")
+    assert pending_bundle.status_code == 409
+
+    report = client.get(f"/api/matches/{match['id']}/report").json()
+    assert report["metadata"]["case_id"] == f"KIDGUARD-MATCH-{match['id']:06d}"
+    assert report["metadata"]["found_at"]["page_url"] == matching_site
+    assert "Riverdale Primary" in report["report"]
+    assert "WHY IT MATCHED" in report["report"]
+
+    # Confirm the finding -> evidence gets locked and a bundle becomes available
+    verified = client.patch(
+        f"/api/matches/{match['id']}", json={"status": "verified"}
+    ).json()["match"]
+    assert verified["status"] == "verified"
+    assert verified["reviewed_at"] is not None
+    verified_dir = paths.verified_evidence_dir() / f"match_{match['id']}"
+    assert (verified_dir / "metadata.json").exists()
+    assert (verified_dir / "report.txt").exists()
+    assert (verified_dir / "screenshot.png").exists()
+    assert (verified_dir / "matched_image.jpg").exists()
+    assert (verified_dir / "reference_photo.jpg").exists()
+
+    bundle = client.get(f"/api/matches/{match['id']}/evidence?kind=bundle")
+    assert bundle.status_code == 200
+    assert bundle.headers["content-type"] == "application/zip"
+    with zipfile.ZipFile(io.BytesIO(bundle.content)) as archive:
+        names = set(archive.namelist())
+        assert {
+            "screenshot.png",
+            "matched_image.jpg",
+            "reference_photo.jpg",
+            "metadata.json",
+            "report.txt",
+        } <= names
+        metadata = json.loads(archive.read("metadata.json"))
+        assert metadata["review"]["status"] == "verified"
+        assert metadata["match_analysis"]["confidence_percent"] > 0
+        assert metadata["found_at"]["image_url"].endswith("leak.jpg")
+
+    # Re-locking is idempotent
+    again = client.patch(
+        f"/api/matches/{match['id']}", json={"status": "verified"}
+    ).json()["match"]
+    assert again["evidence_dir"] == verified["evidence_dir"]
+
+    # Mark as false positive: hidden from the default list, still retrievable
+    false_positive = client.patch(
+        f"/api/matches/{match['id']}", json={"status": "false_positive"}
+    ).json()["match"]
+    assert false_positive["status"] == "false_positive"
+    assert client.get("/api/matches").json()["matches"] == []
+    assert len(client.get("/api/matches?status=false_positive").json()["matches"]) == 1
+    assert (
+        client.get("/api/matches?status=all").json()["matches"][0]["id"] == match["id"]
+    )
+    assert database.is_dismissed(
+        vault_photo_id=int(match["vault_photo_id"]),
+        found_phash="0000000000000000",
+        image_url=match["image_url"],
+        page_url=match["page_url"],
+    )
+
+    # Back to pending
+    pending = client.patch(
+        f"/api/matches/{match['id']}", json={"status": "pending"}
+    ).json()["match"]
+    assert pending["status"] == "pending"
+    assert pending["reviewed_at"] is None
+
+    # Deleting the match cleans up the evidence folder
+    assert client.delete(f"/api/matches/{match['id']}").json()["deleted"] is True
+    assert not verified_dir.exists()
+    assert client.get(f"/api/matches/{match['id']}").status_code == 404
+
+
+def test_match_endpoints_validate_ids(client):
+    assert client.get("/api/matches/424242").status_code == 404
+    assert (
+        client.patch("/api/matches/424242", json={"status": "verified"}).status_code
+        == 404
+    )
+    assert client.delete("/api/matches/424242").status_code == 404
+    assert client.get("/api/matches/424242/evidence?kind=matched").status_code == 404
+    assert client.get("/api/matches/424242/report").status_code == 404
+    assert (
+        client.patch("/api/matches/424242", json={"status": "nonsense"}).status_code
+        == 422
+    )
+
+
+def test_scan_history_and_stats_after_scan(client, matching_site, face_a):
+    _upload(client, face_a)
+    client.post(
+        "/api/scans/run", json={"urls": [{"label": "Quick", "url": matching_site}]}
+    )
+    deadline = time.time() + 90
+    while time.time() < deadline:
+        if client.get("/api/scans/status").json()["state"] != "running":
+            break
+        time.sleep(0.5)
+    history = client.get("/api/scans").json()["scans"]
+    assert history and history[0]["status"] == "completed"
+    assert history[0]["images_scanned"] >= 1
+    stats = client.get("/api/stats").json()
+    assert stats["vault_photos"] == 1
+    assert stats["last_scan"]["status"] == "completed"
+
+
+def test_test_pipeline_endpoint(client):
+    response = client.post("/api/test-pipeline")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["overall"] in {"pass", "warn"}
+    assert body["steps"]
+    keys = {step["key"] for step in body["steps"]}
+    assert {"phash", "face", "pipeline", "storage"} <= keys
+    assert (paths.data_dir() / body["output_dir"]).exists()
+
+
+def test_spa_fallback_explains_missing_build(client):
+    response = client.get("/")
+    if response.status_code == 503:
+        assert "npm run build" in response.json()["detail"]
+    else:
+        assert response.status_code == 200
+        assert "text/html" in response.headers["content-type"]

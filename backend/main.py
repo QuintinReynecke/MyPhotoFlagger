@@ -1,0 +1,896 @@
+"""KidGuard Local — FastAPI server (runs entirely on the parent's machine)."""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import threading
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import urlparse
+
+import database
+import evidence
+import paths
+import self_test
+import vision_engine
+from fastapi import Body, FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from PIL import Image
+from pydantic import BaseModel, ConfigDict, Field
+from scanner import Scanner
+
+logging.basicConfig(
+    level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+)
+logger = logging.getLogger("kidguard.main")
+
+APP_VERSION = "1.0.0"
+ALLOWED_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+DIST_DIR = paths.PROJECT_DIR / "frontend" / "dist"
+
+
+# --------------------------------------------------------------------------- #
+# Scan job orchestration (background thread + in-memory progress)
+# --------------------------------------------------------------------------- #
+class ScanManager:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._scanner: Scanner | None = None
+        self._stop = threading.Event()
+        self._log: list[dict[str, Any]] = []
+        self._status: dict[str, Any] = {
+            "state": "idle",
+            "scan_id": None,
+            "started_at": None,
+            "finished_at": None,
+            "pages_total": 0,
+            "pages_done": 0,
+            "images_scanned": 0,
+            "matches_found": 0,
+            "login_walls": 0,
+            "current_label": "",
+            "current_url": "",
+            "message": "No scan has run yet.",
+        }
+
+    # -- helpers ------------------------------------------------------- #
+    def is_running(self) -> bool:
+        thread = self._thread
+        return bool(thread and thread.is_alive())
+
+    def add_log(self, level: str, message: str) -> None:
+        with self._lock:
+            self._log.append(
+                {"ts": database.utcnow(), "level": level, "message": message}
+            )
+            del self._log[:-300]
+        log_method = logger.warning if level in {"warn", "error"} else logger.info
+        log_method("%s", message)
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            status = dict(self._status)
+            status["log"] = list(self._log)
+            scanner = self._scanner
+        if scanner is not None and self.is_running():
+            status["images_scanned"] = scanner.outcome.images_scanned
+            status["matches_found"] = scanner.outcome.matches_found
+            status["pages_done"] = scanner.outcome.pages_scanned
+            status["login_walls"] = scanner.outcome.login_walls
+            status["current_label"] = scanner.current_label
+            status["current_url"] = scanner.current_url
+        if status["state"] == "idle" and status["scan_id"] is None:
+            status.update(self._last_scan_summary())
+        return status
+
+    @staticmethod
+    def _last_scan_summary() -> dict[str, Any]:
+        """Keep the dashboard honest after a restart: show the last stored run."""
+        history = database.list_scans(limit=1)
+        if not history:
+            return {}
+        record = history[0]
+        return {
+            "state": "finished" if record["status"] == "completed" else "stopped",
+            "scan_id": record["id"],
+            "started_at": record["started_at"],
+            "finished_at": record["finished_at"],
+            "pages_total": record["watchlist_count"],
+            "pages_done": record["pages_scanned"],
+            "images_scanned": record["images_scanned"],
+            "matches_found": record["matches_found"],
+            "login_walls": record["login_walls"],
+            "message": record.get("message")
+            or f"Previous run checked {record['images_scanned']} image(s).",
+        }
+
+    # -- lifecycle ----------------------------------------------------- #
+    def start(self, entries: list[dict[str, Any]]) -> int:
+        if self.is_running():
+            raise RuntimeError("A scan is already running.")
+        if not entries:
+            raise RuntimeError("No watchlist URLs selected.")
+        if not database.list_vault_photos():
+            raise RuntimeError(
+                "Add at least one reference photo to the vault before scanning."
+            )
+
+        settings = database.get_settings()
+        vault_index = database.vault_index()
+        scan_id = database.create_scan(len(entries))
+        self._stop.clear()
+        with self._lock:
+            self._log = []
+            self._status = {
+                "state": "running",
+                "scan_id": scan_id,
+                "started_at": database.utcnow(),
+                "finished_at": None,
+                "pages_total": len(entries),
+                "pages_done": 0,
+                "images_scanned": 0,
+                "matches_found": 0,
+                "login_walls": 0,
+                "current_label": "",
+                "current_url": "",
+                "message": f"Scanning {len(entries)} page(s)…",
+            }
+            self._scanner = Scanner(
+                settings=settings,
+                vault_index=vault_index,
+                scan_id=scan_id,
+                log=self.add_log,
+                stop_event=self._stop,
+            )
+            scanner = self._scanner
+        self._thread = threading.Thread(
+            target=self._worker,
+            args=(scan_id, entries, scanner),
+            name=f"kidguard-scan-{scan_id}",
+            daemon=True,
+        )
+        self._thread.start()
+        return scan_id
+
+    def _worker(
+        self, scan_id: int, entries: list[dict[str, Any]], scanner: Scanner
+    ) -> None:
+        status = "completed"
+        message = ""
+        try:
+            outcome = scanner.run(entries)
+            status = outcome.status
+            message = outcome.message or (
+                f"Scanned {outcome.images_scanned} images across {outcome.pages_scanned} page(s) — "
+                f"{outcome.matches_found} match(es) found."
+            )
+        except Exception as exc:  # pragma: no cover - defensive
+            status = "error"
+            message = f"Scan failed: {type(exc).__name__}: {exc}"
+            self.add_log("error", message)
+        finally:
+            outcome = scanner.outcome
+            if status == "completed":
+                message = message or (
+                    f"Scanned {outcome.images_scanned} images across {outcome.pages_scanned} page(s) — "
+                    f"{outcome.matches_found} match(es) found."
+                )
+            database.finish_scan(
+                scan_id,
+                status=status,
+                pages_scanned=outcome.pages_scanned,
+                images_scanned=outcome.images_scanned,
+                matches_found=outcome.matches_found,
+                login_walls=outcome.login_walls,
+                message=message,
+                log=self.snapshot()["log"],
+            )
+            with self._lock:
+                state = {"completed": "finished", "stopped": "stopped"}.get(
+                    status, status
+                )
+                self._status.update(
+                    {
+                        "state": state,
+                        "finished_at": database.utcnow(),
+                        "message": message,
+                        "pages_done": outcome.pages_scanned,
+                        "images_scanned": outcome.images_scanned,
+                        "matches_found": outcome.matches_found,
+                        "login_walls": outcome.login_walls,
+                        "current_label": "",
+                        "current_url": "",
+                    }
+                )
+                self._scanner = None
+
+    def stop(self) -> bool:
+        if not self.is_running():
+            return False
+        self._stop.set()
+        self.add_log("warn", "Stop requested — finishing the current image…")
+        return True
+
+
+scan_manager = ScanManager()
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    database.init_db()
+    database.mark_interrupted_scans()
+    threading.Thread(
+        target=vision_engine.warm_up, name="kidguard-warmup", daemon=True
+    ).start()
+    logger.info("KidGuard Local ready — data folder: %s", paths.data_dir())
+    yield
+    scan_manager.stop()
+
+
+app = FastAPI(
+    title="KidGuard Local",
+    version=APP_VERSION,
+    description="Local-only detection of unauthorized public photos of your child.",
+    lifespan=lifespan,
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# --------------------------------------------------------------------------- #
+# Request models
+# --------------------------------------------------------------------------- #
+class WatchlistIn(BaseModel):
+    label: str = Field(min_length=1, max_length=120)
+    url: str = Field(min_length=4, max_length=2048)
+
+
+class WatchlistPatch(BaseModel):
+    label: str | None = Field(default=None, max_length=120)
+    url: str | None = Field(default=None, max_length=2048)
+    active: bool | None = None
+
+
+class FolderImport(BaseModel):
+    path: str
+    recursive: bool = True
+
+
+class ScanRequest(BaseModel):
+    watchlist_ids: list[int] | None = None
+    urls: list[WatchlistIn] | None = None
+
+
+class SettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    face_similarity_threshold: float | None = None
+    phash_hamming_threshold: int | None = None
+    min_image_dimension: int | None = None
+    max_images_per_page: int | None = None
+    max_faces_per_page: int | None = None
+    scroll_steps: int | None = None
+    page_delay_min: float | None = None
+    page_delay_max: float | None = None
+
+
+class MatchReview(BaseModel):
+    status: Literal["pending", "verified", "false_positive"]
+
+
+# --------------------------------------------------------------------------- #
+# Helpers
+# --------------------------------------------------------------------------- #
+def _normalize_url(raw: str) -> str:
+    url = (raw or "").strip()
+    if not url:
+        raise HTTPException(status_code=400, detail="A URL is required.")
+    if not re.match(r"^https?://", url, re.IGNORECASE):
+        url = f"https://{url}"
+    parsed = urlparse(url)
+    if not parsed.netloc or "." not in parsed.netloc:
+        raise HTTPException(
+            status_code=400, detail="That does not look like a public web address."
+        )
+    return url
+
+
+def _safe_filename(name: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(name).name).strip("._") or "photo"
+    return cleaned[-80:]
+
+
+def _ingest_photo(source: Path, original_name: str) -> dict[str, Any]:
+    """Validate, normalize (strips EXIF), hash and embed a reference photo."""
+    photo_hash = vision_engine.compute_phash(vision_engine.load_image(source))
+    existing = database.find_vault_photo_by_hash(vision_engine.phash_to_hex(photo_hash))
+    if existing:
+        return {
+            "added": False,
+            "reason": "duplicate",
+            "existing_id": existing["id"],
+            "filename": original_name,
+        }
+
+    stored_name = f"{uuid.uuid4().hex[:10]}_{_safe_filename(original_name)}"
+    stored_name = str(Path(stored_name).with_suffix(".jpg"))
+    destination = paths.vault_dir() / stored_name
+    vision_engine.normalize_image(source, destination)
+    analysis = vision_engine.analyze_image(destination, max_faces=10)
+    record = database.add_vault_photo(
+        filename=original_name,
+        rel_path=paths.to_rel(destination),
+        phash=analysis.phash_hex,
+        width=analysis.width,
+        height=analysis.height,
+        byte_size=destination.stat().st_size,
+        faces=[
+            {
+                "embedding": face.embedding,
+                "det_score": face.det_score,
+                "bbox": face.bbox,
+            }
+            for face in analysis.faces
+        ],
+    )
+    return {
+        "added": True,
+        "photo": record,
+        "faces": len(analysis.faces),
+        "filename": original_name,
+    }
+
+
+def _thumb_path(photo: dict[str, Any]) -> Path:
+    source = paths.from_rel(photo["rel_path"])
+    if source is None or not source.exists():
+        raise HTTPException(status_code=404, detail="Photo file is missing on disk.")
+    cache_path = (
+        paths.thumb_cache_dir() / f"vault_{photo['id']}_{source.stat().st_mtime_ns}.jpg"
+    )
+    if not cache_path.exists():
+        image = vision_engine.load_image(source)
+        image.thumbnail((640, 640), Image.LANCZOS)
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        image.save(cache_path, format="JPEG", quality=84, optimize=True)
+    return cache_path
+
+
+# --------------------------------------------------------------------------- #
+# Health / settings / engine
+# --------------------------------------------------------------------------- #
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "version": APP_VERSION,
+        "data_dir": str(paths.data_dir()),
+        "engine": vision_engine.engine_status(),
+        "scan": {"running": scan_manager.is_running()},
+    }
+
+
+@app.get("/api/settings")
+def get_settings() -> dict[str, Any]:
+    return database.get_settings()
+
+
+@app.put("/api/settings")
+def put_settings(patch: SettingsPatch) -> dict[str, Any]:
+    try:
+        return database.update_settings(patch.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/stats")
+def stats() -> dict[str, Any]:
+    return database.stats()
+
+
+# --------------------------------------------------------------------------- #
+# Vault
+# --------------------------------------------------------------------------- #
+@app.get("/api/vault")
+def list_vault() -> dict[str, Any]:
+    photos = database.list_vault_photos()
+    return {
+        "photos": photos,
+        "privacy": "100% Local Storage: Photos never leave your device.",
+    }
+
+
+@app.post("/api/vault/upload")
+async def upload_photos(files: list[UploadFile] = File(...)) -> dict[str, Any]:
+    if not files:
+        raise HTTPException(status_code=400, detail="No files received.")
+    results: list[dict[str, Any]] = []
+
+    def process() -> list[dict[str, Any]]:
+        processed: list[dict[str, Any]] = []
+        tmp_dir = paths.tmp_scan_dir()
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        for upload in files:
+            suffix = Path(upload.filename or "").suffix.lower()
+            if suffix not in ALLOWED_IMAGE_SUFFIXES:
+                processed.append(
+                    {
+                        "added": False,
+                        "filename": upload.filename,
+                        "reason": f"Unsupported file type '{suffix or 'none'}'",
+                    }
+                )
+                continue
+            payload = upload.file.read()
+            if len(payload) > MAX_UPLOAD_BYTES:
+                processed.append(
+                    {
+                        "added": False,
+                        "filename": upload.filename,
+                        "reason": "File is larger than 25 MB",
+                    }
+                )
+                continue
+            tmp_file = tmp_dir / f"upload_{uuid.uuid4().hex}{suffix}"
+            tmp_file.write_bytes(payload)
+            try:
+                Image.open(tmp_file).verify()
+            except Exception:
+                tmp_file.unlink(missing_ok=True)
+                processed.append(
+                    {
+                        "added": False,
+                        "filename": upload.filename,
+                        "reason": "Not a readable image",
+                    }
+                )
+                continue
+            try:
+                processed.append(_ingest_photo(tmp_file, upload.filename or "photo"))
+            except Exception as exc:
+                processed.append(
+                    {
+                        "added": False,
+                        "filename": upload.filename,
+                        "reason": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+            finally:
+                tmp_file.unlink(missing_ok=True)
+        return processed
+
+    results = await run_in_threadpool(process)
+    return {"results": results, "vault": database.list_vault_photos()}
+
+
+@app.post("/api/vault/import-folder")
+async def import_folder(payload: FolderImport) -> dict[str, Any]:
+    folder = Path(payload.path).expanduser()
+    if not folder.exists() or not folder.is_dir():
+        raise HTTPException(status_code=400, detail=f"Folder not found: {folder}")
+
+    def process() -> list[dict[str, Any]]:
+        pattern = "**/*" if payload.recursive else "*"
+        files = [
+            item
+            for item in sorted(folder.glob(pattern))
+            if item.is_file() and item.suffix.lower() in ALLOWED_IMAGE_SUFFIXES
+        ][:500]
+        if not files:
+            return []
+        results = []
+        for item in files:
+            if item.stat().st_size > MAX_UPLOAD_BYTES:
+                results.append(
+                    {
+                        "added": False,
+                        "filename": item.name,
+                        "reason": "File is larger than 25 MB",
+                    }
+                )
+                continue
+            try:
+                results.append(_ingest_photo(item, item.name))
+            except Exception as exc:
+                results.append(
+                    {
+                        "added": False,
+                        "filename": item.name,
+                        "reason": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+        return results
+
+    results = await run_in_threadpool(process)
+    if not results:
+        raise HTTPException(
+            status_code=400, detail="No supported images were found in that folder."
+        )
+    return {"results": results, "vault": database.list_vault_photos()}
+
+
+@app.delete("/api/vault/{photo_id}")
+def delete_vault_photo(photo_id: int) -> dict[str, Any]:
+    photo = database.get_vault_photo(photo_id)
+    if not photo:
+        raise HTTPException(status_code=404, detail="Vault photo not found.")
+    for match in database.list_matches(status="all", include_hidden=True):
+        if match["vault_photo_id"] == photo_id:
+            evidence.remove_evidence(match)
+    deleted = database.delete_vault_photo(photo_id)
+    if deleted:
+        path = paths.from_rel(deleted["rel_path"])
+        if path and path.exists():
+            path.unlink(missing_ok=True)
+    return {"deleted": True}
+
+
+@app.get("/api/vault/{photo_id}/image")
+def vault_image(
+    photo_id: int, variant: Literal["thumb", "full"] = "thumb"
+) -> FileResponse:
+    photo = database.get_vault_photo(photo_id)
+    if not photo:
+        raise HTTPException(status_code=404, detail="Vault photo not found.")
+    if variant == "thumb":
+        return FileResponse(_thumb_path(photo), media_type="image/jpeg")
+    source = paths.from_rel(photo["rel_path"])
+    if source is None or not source.exists():
+        raise HTTPException(status_code=404, detail="Photo file is missing on disk.")
+    return FileResponse(source, media_type="image/jpeg")
+
+
+@app.get("/api/vault/{photo_id}/reverse-search")
+def reverse_search(photo_id: int) -> dict[str, Any]:
+    photo = database.get_vault_photo(photo_id)
+    if not photo:
+        raise HTTPException(status_code=404, detail="Vault photo not found.")
+    engines = [
+        {
+            "id": "google_lens",
+            "name": "Google Lens",
+            "url": "https://lens.google.com/",
+            "note": "Click the camera icon, then drag the photo from the vault grid into the box.",
+        },
+        {
+            "id": "yandex",
+            "name": "Yandex Images",
+            "url": "https://yandex.com/images/",
+            "note": "Click the camera icon and upload the photo. Strong at finding resized copies.",
+        },
+        {
+            "id": "bing",
+            "name": "Bing Visual Search",
+            "url": "https://www.bing.com/visualsearch",
+            "note": "Drag the photo into the visual search box.",
+        },
+        {
+            "id": "tineye",
+            "name": "TinEye",
+            "url": "https://tineye.com/",
+            "note": "Upload the photo to look for older copies across the web.",
+        },
+        {
+            "id": "duckduckgo",
+            "name": "DuckDuckGo Images",
+            "url": "https://duckduckgo.com/?iax=images&ia=images",
+            "note": "Use it for keyword searches once you have a suspect name or page.",
+        },
+    ]
+    return {
+        "photo": {"id": photo["id"], "filename": photo["filename"]},
+        "engines": engines,
+        "privacy_note": (
+            "These engines are ordinary websites you open yourself. Nothing is uploaded by KidGuard — "
+            "you choose what to drop into the browser."
+        ),
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Watchlist
+# --------------------------------------------------------------------------- #
+@app.get("/api/watchlist")
+def get_watchlist() -> dict[str, Any]:
+    return {"entries": database.list_watchlist()}
+
+
+@app.post("/api/watchlist")
+def create_watchlist(payload: WatchlistIn) -> dict[str, Any]:
+    url = _normalize_url(payload.url)
+    try:
+        entry = database.add_watchlist_entry(payload.label.strip(), url)
+    except Exception as exc:
+        if "UNIQUE" in str(exc):
+            raise HTTPException(
+                status_code=409, detail="That URL is already on your watchlist."
+            ) from exc
+        raise
+    return {"entry": entry}
+
+
+@app.patch("/api/watchlist/{entry_id}")
+def patch_watchlist(entry_id: int, payload: WatchlistPatch) -> dict[str, Any]:
+    if not database.get_watchlist_entry(entry_id):
+        raise HTTPException(status_code=404, detail="Watchlist entry not found.")
+    fields: dict[str, Any] = {}
+    if payload.label is not None:
+        fields["label"] = payload.label.strip()
+    if payload.url is not None:
+        fields["url"] = _normalize_url(payload.url)
+    if payload.active is not None:
+        fields["active"] = 1 if payload.active else 0
+    try:
+        entry = database.update_watchlist_entry(entry_id, **fields)
+    except Exception as exc:
+        if "UNIQUE" in str(exc):
+            raise HTTPException(
+                status_code=409, detail="That URL is already on your watchlist."
+            ) from exc
+        raise
+    return {"entry": entry}
+
+
+@app.delete("/api/watchlist/{entry_id}")
+def remove_watchlist(entry_id: int) -> dict[str, Any]:
+    if not database.delete_watchlist_entry(entry_id):
+        raise HTTPException(status_code=404, detail="Watchlist entry not found.")
+    return {"deleted": True}
+
+
+# --------------------------------------------------------------------------- #
+# Scanning
+# --------------------------------------------------------------------------- #
+@app.post("/api/scans/run")
+def run_scan(payload: ScanRequest | None = Body(default=None)) -> dict[str, Any]:
+    payload = payload or ScanRequest()
+    entries: list[dict[str, Any]] = []
+    if payload.watchlist_ids:
+        for entry_id in payload.watchlist_ids:
+            entry = database.get_watchlist_entry(int(entry_id))
+            if entry:
+                entries.append(entry)
+    elif payload.urls is None:
+        entries = [entry for entry in database.list_watchlist() if entry["active"]]
+
+    for item in payload.urls or []:
+        entries.append(
+            {
+                "id": None,
+                "label": item.label.strip(),
+                "url": _normalize_url(item.url),
+                "active": 1,
+            }
+        )
+
+    if not entries:
+        raise HTTPException(
+            status_code=400,
+            detail="Add a watchlist URL (or paste one) before starting a scan.",
+        )
+    try:
+        scan_id = scan_manager.start(entries)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"scan_id": scan_id, "status": scan_manager.snapshot()}
+
+
+@app.post("/api/scans/stop")
+def stop_scan() -> dict[str, Any]:
+    stopped = scan_manager.stop()
+    return {"stopped": stopped, "status": scan_manager.snapshot()}
+
+
+@app.get("/api/scans/status")
+def scan_status() -> dict[str, Any]:
+    return scan_manager.snapshot()
+
+
+@app.get("/api/scans")
+def scan_history(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+    return {"scans": database.list_scans(limit)}
+
+
+# --------------------------------------------------------------------------- #
+# Matches & evidence
+# --------------------------------------------------------------------------- #
+@app.get("/api/matches")
+def list_matches(
+    status: Literal["all", "pending", "verified", "false_positive"] | None = None,
+    include_hidden: bool = False,
+) -> dict[str, Any]:
+    matches = database.list_matches(status=status, include_hidden=include_hidden)
+    enriched = []
+    for match in matches:
+        photo = database.get_vault_photo(int(match["vault_photo_id"])) or {}
+        match["reference"] = {
+            "photo_id": photo.get("id"),
+            "filename": photo.get("filename"),
+            "face_count": photo.get("face_count", 0),
+        }
+        screenshot = paths.from_rel(match.get("screenshot_rel"))
+        found = paths.from_rel(match.get("image_rel"))
+        match["has_screenshot"] = bool(screenshot and screenshot.exists())
+        match["has_image"] = bool(found and found.exists())
+        match["bundle_ready"] = bool(match.get("bundle_rel"))
+        enriched.append(match)
+    return {"matches": enriched}
+
+
+@app.get("/api/matches/{match_id}")
+def get_match(match_id: int) -> dict[str, Any]:
+    match = database.get_match(match_id)
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found.")
+    photo = database.get_vault_photo(int(match["vault_photo_id"])) or {}
+    match["reference"] = {
+        "photo_id": photo.get("id"),
+        "filename": photo.get("filename"),
+        "face_count": photo.get("face_count", 0),
+        "phash": photo.get("phash"),
+    }
+    return {"match": match}
+
+
+@app.patch("/api/matches/{match_id}")
+def review_match(match_id: int, payload: MatchReview) -> dict[str, Any]:
+    match = database.get_match(match_id)
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found.")
+    if payload.status == "verified":
+        match = evidence.lock_verified_evidence(match)
+        match = (
+            database.update_match(
+                match_id, status="verified", reviewed_at=database.utcnow()
+            )
+            or match
+        )
+    elif payload.status == "false_positive":
+        database.add_dismissal(
+            match_id=match_id,
+            vault_photo_id=int(match["vault_photo_id"]),
+            found_phash=_found_phash(match),
+            image_url=match["image_url"],
+            page_url=match["page_url"],
+        )
+        match = (
+            database.update_match(
+                match_id, status="false_positive", reviewed_at=database.utcnow()
+            )
+            or match
+        )
+    else:
+        match = (
+            database.update_match(match_id, status="pending", reviewed_at=None) or match
+        )
+    return {"match": match}
+
+
+def _found_phash(match: dict[str, Any]) -> str:
+    """Recompute the hash of the stored found image (used for dismissals)."""
+    path = paths.from_rel(match.get("image_rel"))
+    if path and path.exists():
+        try:
+            return vision_engine.phash_to_hex(
+                vision_engine.compute_phash(vision_engine.load_image(path))
+            )
+        except Exception:
+            pass
+    return vision_engine.phash_to_hex((1 << 64) - 1)
+
+
+@app.delete("/api/matches/{match_id}")
+def delete_match(match_id: int) -> dict[str, Any]:
+    match = database.get_match(match_id)
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found.")
+    evidence.remove_evidence(match)
+    database.delete_match(match_id)
+    return {"deleted": True}
+
+
+@app.get("/api/matches/{match_id}/evidence")
+def match_evidence(
+    match_id: int, kind: Literal["reference", "matched", "screenshot", "bundle"]
+) -> FileResponse:
+    match = database.get_match(match_id)
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found.")
+    if kind == "reference":
+        photo = database.get_vault_photo(int(match["vault_photo_id"]))
+        if not photo:
+            raise HTTPException(
+                status_code=404, detail="Reference photo is no longer in the vault."
+            )
+        return FileResponse(_thumb_path(photo), media_type="image/jpeg")
+    if kind == "bundle":
+        if match["status"] != "verified":
+            raise HTTPException(
+                status_code=409,
+                detail="Mark this finding as a verified leak before exporting the evidence bundle.",
+            )
+        bundle_path = evidence.build_bundle(match)
+        return FileResponse(
+            bundle_path,
+            media_type="application/zip",
+            filename=bundle_path.name,
+        )
+    path = paths.from_rel(
+        match.get("image_rel") if kind == "matched" else match.get("screenshot_rel")
+    )
+    if path is None or not path.exists():
+        raise HTTPException(
+            status_code=404, detail=f"No {kind} file stored for this match."
+        )
+    media_type = "image/png" if path.suffix.lower() == ".png" else "image/jpeg"
+    return FileResponse(path, media_type=media_type)
+
+
+@app.get("/api/matches/{match_id}/report")
+def match_report(match_id: int) -> JSONResponse:
+    match = database.get_match(match_id)
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found.")
+    return JSONResponse(
+        {
+            "metadata": evidence.build_metadata(match),
+            "report": evidence.build_report(match),
+        }
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Self-test
+# --------------------------------------------------------------------------- #
+@app.post("/api/test-pipeline")
+async def test_pipeline() -> dict[str, Any]:
+    if not database.list_vault_photos():
+        logger.info("Self-test running with bundled sample portraits (vault is empty)")
+    return await run_in_threadpool(self_test.run_self_test)
+
+
+# --------------------------------------------------------------------------- #
+# Frontend (built React app) — served from the same local server
+# --------------------------------------------------------------------------- #
+if (DIST_DIR / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=DIST_DIR / "assets"), name="assets")
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+def spa(full_path: str) -> Any:
+    if full_path.startswith(("api/", "docs", "openapi.json", "redoc")):
+        raise HTTPException(status_code=404, detail="Not found")
+    if not DIST_DIR.exists():
+        return JSONResponse(
+            {
+                "detail": "The dashboard has not been built yet. Run: cd frontend && npm install && npm run build",
+            },
+            status_code=503,
+        )
+    candidate = (DIST_DIR / full_path).resolve()
+    if full_path and candidate.is_file() and DIST_DIR.resolve() in candidate.parents:
+        return FileResponse(candidate)
+    return FileResponse(DIST_DIR / "index.html", media_type="text/html")
+
+
+def serve() -> None:  # pragma: no cover - manual entry point
+    import uvicorn
+
+    uvicorn.run("main:app", host="127.0.0.1", port=int(os.environ.get("PORT", "8000")))
+
+
+if __name__ == "__main__":  # pragma: no cover
+    serve()

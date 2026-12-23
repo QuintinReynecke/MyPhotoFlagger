@@ -1,0 +1,18 @@
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "S", "RUF"]
+# Defensive scanning code catches broad exceptions on purpose (a broken page or a
+# partially downloaded image must never abort a whole scan), and FastAPI's
+# Query/Depends calls in signatures are the documented pattern.
+# Layout is owned by `ruff format`; long prose strings are fine.
+ignore = ["B008", "BLE001", "E501", "S101", "S110", "S112"]
+
+[tool.ruff.lint.per-file-ignores]
+"backend/tests/*" = ["S", "B017", "E402"]
+
+[tool.pytest.ini_options]
+testpaths = ["backend/tests"]
+filterwarnings = ["ignore::FutureWarning:insightface"]

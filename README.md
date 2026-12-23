@@ -1,0 +1,335 @@
+# KidGuard Local
+
+**A free, open-source, local-only watchtower for your child's photos.**
+
+KidGuard Local checks public web pages and social profiles you choose, compares every photo it
+finds against your own reference photos, and gives you a clear, verifiable evidence log of what
+matched and why — so *you* can decide whether it is a leak.
+
+It runs entirely on your own computer. There is no account, no cloud, no paid API, and no upload
+of your child's photos. Ever.
+
+---
+
+## Contents
+
+1. [What it does (and what it deliberately does not do)](#1-what-it-does-and-what-it-deliberately-does-not-do)
+2. [Privacy promise](#2-privacy-promise)
+3. [Set up in four steps](#3-set-up-in-four-steps)
+4. [Using the app](#4-using-the-app)
+5. [How matching works](#5-how-matching-works)
+6. [Evidence files and the export bundle](#6-evidence-files-and-the-export-bundle)
+7. [Settings you can change](#7-settings-you-can-change)
+8. [Manual setup for developers](#8-manual-setup-for-developers)
+9. [Project layout](#9-project-layout)
+10. [Troubleshooting](#10-troubleshooting)
+11. [Limitations and responsible use](#11-limitations-and-responsible-use)
+12. [License](#12-license)
+
+---
+
+## 1. What it does (and what it deliberately does not do)
+
+**Phase 1 — detection and evidence logging only.**
+
+| Does | Does not |
+| --- | --- |
+| Store approved photos of your child in a local vault | Send your photos to any server, ever |
+| Open public URLs in a hidden local browser and collect images | Log into private accounts for you |
+| Match images by perceptual hash (exact, resized, re-compressed, lightly cropped copies) | Guarantee that a match is a leak |
+| Match faces locally with InsightFace (512-d embeddings, CPU) to catch *unseen* photos of the same child | Recognise a child who is not in your vault |
+| Save a full-page screenshot, the found image, and metadata for every finding | Report or file takedowns automatically |
+| Let you mark a finding as verified (evidence locked) or as a false positive (ignored later) | Store anything outside `./data/` |
+| Export a `.zip` evidence bundle with screenshot, images, `metadata.json` and `report.txt` | Require a GPU, an internet account, or money |
+
+Every finding is a *candidate*. KidGuard's job is to make human verification fast and reliable —
+you remain the decision maker.
+
+## 2. Privacy promise
+
+- Photos, thumbnails, screenshots, the SQLite database and the face-embedding vectors all live in
+  `./data/` on this machine. The `data/` folder is git-ignored.
+- The backend binds to `127.0.0.1` only: nothing on your network, let alone the internet, can open
+  the app.
+- The only outbound network requests are (a) the public pages you asked it to scan, and (b) a
+  one-time download of the InsightFace `buffalo_s` model (~280 MB) into `~/.insightface/models`
+  on first face use. After that, face matching works offline.
+- Imported photos have their EXIF/GPS metadata stripped on import.
+- No analytics, no telemetry, no crash reporting.
+
+## 3. Set up in four steps
+
+You need **Python 3.10+** and **Node.js 20+** installed once.
+
+| | Download | Check it works |
+| --- | --- | --- |
+| Python | <https://www.python.org/downloads/> | `python3 --version` |
+| Node.js | <https://nodejs.org/> (LTS) | `node --version` |
+
+**Step 1 — get the project**
+
+```bash
+git clone <this-repository-url> kidguard-local
+cd kidguard-local
+```
+
+**Step 2 — start it (one command)**
+
+macOS / Linux:
+
+```bash
+./start.sh
+```
+
+Windows: double-click `start.bat` (or run it from a terminal).
+
+The first run creates a private Python environment, installs the open-source dependencies,
+downloads a local Chromium for Playwright and builds the dashboard. Expect 5–15 minutes and
+roughly 1.5 GB of disk space; every later start takes a couple of seconds.
+
+**Step 3 — open the dashboard**
+
+`start.sh` opens <http://127.0.0.1:8000> for you. If not, open it manually.
+
+**Step 4 — add a photo and run the first scan**
+
+1. **Photo vault** → *Add photos* (or drag a folder's worth of photos in).
+2. **Watchlist** → add a public page URL with a label you recognise.
+3. **Scan** → press **Run Scan Now**.
+4. **Matches** → review each finding side by side and mark it.
+
+Not sure the engines work on your machine? Press **Run engine self-test** in the Scan tab first.
+It exercises the real pHash and facial engines on generated images — nothing leaves the machine.
+
+## 4. Using the app
+
+**Photo vault (Step 1)** — reference photos of your child. Each photo stores a 64-bit pHash and,
+when a face is detected, 512-d facial embeddings. A card shows how many faces were indexed.
+The magnifier button opens the reverse-image-search helper: it opens Google Lens / Yandex /
+Bing / TinEye / DuckDuckGo in your browser and you drag the photo in yourself — KidGuard never
+uploads anything. The trash button removes the photo and any findings that depended on it.
+
+**Watchlist (Step 2)** — public pages to check: a daycare gallery, a sports club page, a public
+profile, a blog. Each row shows the last scan status: `Last scan OK`, `Login wall – partial scan`,
+`Could not open page`, or `Not scanned yet`. Pause an entry with the switch, or run just that page
+with **Scan now**.
+
+**Scan (Step 3)** —
+
+- **Run Scan Now** scans every active watchlist entry.
+- **Check a link right now** scans a single pasted URL without adding it to the watchlist.
+- The activity log streams progress live: pages opened, images checked, matches, rejected
+  look-alikes and login walls.
+- **Run engine self-test** validates pHash, facial recognition, the hash-coincidence guard,
+  end-to-end decision logic and local-only storage.
+- **Match sensitivity** sliders (saved automatically) tune the facial and edited-photo thresholds.
+
+**Matches (Step 4)** — the verification table. Every row shows *who* (account/domain/watchlist
+label), *where* (page title, clickable page and image URLs, timestamp), *visual proof*
+(vault photo next to the found image, plus the full-page screenshot), and *why* (match type,
+confidence %, pHash distance, face similarity, plain-language explanation).
+
+Three review states:
+
+| State | Effect |
+| --- | --- |
+| `Pending review` | Default. Shown in the main list. |
+| `Verified unauthorized leak` | Row turns red, evidence is copied to `data/evidence/verified/match_<id>/`, and **Export evidence bundle (.zip)** unlocks. |
+| `False positive / authorized` | Hidden from the main list; the same image is skipped in future scans. |
+
+Use **Report** to read/copy the plain-text report, **Screenshot proof** for the captured page,
+and **Export evidence bundle (.zip)** once a finding is verified.
+
+## 5. How matching works
+
+```
+vault photo ─┬─ 64-bit pHash ──────────────┐
+             └─ face crop → 512-d embedding ┤
+                                            ▼
+scanned image ─┬─ pHash  (Hamming distance ≤ threshold → exact/edited copy)
+               └─ faces  (cosine similarity ≥ threshold → facial match)
+```
+
+1. **pHash** — a 64-bit perceptual hash. Hamming distance `0` is the same image; a small distance
+   (default ≤ `10`) catches resizing, re-compression, mild cropping and filters. It is described in
+   the UI as *Identical photo* or *Edited copy*.
+2. **Facial matching** — InsightFace `buffalo_s` runs on CPU (`CPUExecutionProvider`), detects
+   faces in vault photos and in scanned images, and compares 512-d embeddings by cosine
+   similarity. Threshold defaults to `0.55` (adjustable 0.45–0.75). This is what finds a photo of
+   your child that you have never seen.
+3. **Hash-coincidence guard** — if the pHash says "identical" but both photos contain faces that
+   clearly *do not* match (e.g. a stock template with a different child), the finding is rejected
+   and logged. This is what keeps layout look-alikes from flooding the list.
+4. **Facial-only cross-check** — a hash hit on a face-heavy reference must also pass the facial
+   check, again to prevent false "identical" flags.
+5. **Deduplication** — re-scanning the same page does not create duplicate rows for the same
+   photo + image URL; dismissed findings are skipped entirely. The same image on a *different*
+   page is kept as a separate finding, because where it appears matters.
+
+Every image that does **not** match is deleted immediately from the temporary scan cache; only
+findings keep a copy, plus one screenshot per matched page.
+
+## 6. Evidence files and the export bundle
+
+```
+data/
+├── kidguard.db                     # SQLite: vault, faces, watchlist, matches, scans, settings
+├── vault/                          # your approved reference photos (metadata stripped)
+├── cache/thumbs/                   # UI thumbnails for vault photos
+├── tmp_scan/                       # scratch space, emptied after every scan
+└── evidence/
+    ├── pending/                    # screenshot_*.png and match_*.jpg for unreviewed findings
+    ├── verified/match_<id>/        # locked copy created when you verify a finding
+    │   ├── screenshot.png
+    │   ├── matched_image.jpg
+    │   ├── reference_photo.jpg
+    │   ├── metadata.json
+    │   └── report.txt
+    └── bundles/                    # generated .zip downloads
+```
+
+The bundle is a standard zip with `screenshot.png`, `matched_image.jpg`, `reference_photo.jpg`,
+`metadata.json` (machine-readable: case id, URLs, timestamps, match analysis, file SHA-256 hashes,
+review history) and `report.txt` (human-readable log you can attach to a platform report or police
+complaint). Bundles are only served for findings you have marked as verified.
+
+Back up `data/` and you have backed up everything.
+
+## 7. Settings you can change
+
+Stored in the local database and edited in the Scan tab:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `face_similarity_threshold` | `0.55` | Cosine similarity needed for a facial match (0.45–0.75). Lower = more matches, more false alarms. |
+| `phash_hamming_threshold` | `10` | Max Hamming distance for a hash match (0–20). `0` = identical files only. |
+| `min_image_dimension` | `150` | Ignore images smaller than this (icons, logos, avatars). |
+| `max_images_per_page` | `120` | Cap per page to keep scans quick. |
+| `max_faces_per_page` | `60` | Cap on the CPU-heavy face step per page. |
+| `scroll_steps` | `8` | Controlled scrolls to trigger lazy-loaded images. |
+| `page_delay_min` / `page_delay_max` | `1.0` / `2.0` | Polite random delay between pages (seconds). |
+
+Environment variables (optional):
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT` | `8000` | Port used by `start.sh`. |
+| `KIDGUARD_DATA_DIR` | `./data` | Move the vault, database and evidence elsewhere (e.g. an external drive). |
+| `KIDGUARD_DB_PATH` | `<data>/kidguard.db` | Override just the database file. |
+| `KIDGUARD_FACE_MODEL` | `buffalo_s` | Try `buffalo_l` for higher accuracy (slower on CPU). |
+| `KIDGUARD_DISABLE_FACE` | unset | `1` runs hash matching only — useful on very old machines. |
+
+## 8. Manual setup for developers
+
+```bash
+# backend
+python3 -m venv .venv
+source .venv/bin/activate            # Windows: .venv\Scripts\activate
+pip install -r backend/requirements-dev.txt
+playwright install chromium
+python -m uvicorn main:app --app-dir backend --reload --port 8000
+
+# frontend (second terminal, optional: start.sh serves the built dashboard)
+cd frontend
+npm install
+npm run dev        # http://127.0.0.1:5173 with /api proxied to :8000
+npm run build      # production bundle served by FastAPI at /
+```
+
+Tests (52 tests: database, vision, scanner, API):
+
+```bash
+cd backend
+python -m pytest -q
+```
+
+The scanner tests spin up a real local HTTP server and a real headless Chromium, so they take
+about 40 seconds and need `playwright install chromium` to have been run once.
+
+### API reference (local)
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/health` | Engine + data-directory status (used by the UI badges). |
+| `GET` / `PUT` | `/api/settings` | Read or update thresholds (unknown keys → 422). |
+| `GET` | `/api/stats` | Counters for the sidebar. |
+| `GET` / `POST` | `/api/vault` | List / upload reference photos (`multipart`, field `files`). |
+| `POST` | `/api/vault/import-folder` | Import a local folder path. |
+| `DELETE` | `/api/vault/{id}` | Remove a photo and dependent findings. |
+| `GET` | `/api/vault/{id}/image?variant=thumb\|full` | Serve a vault image. |
+| `GET` | `/api/vault/{id}/reverse-search` | Engine links for manual reverse-image search. |
+| `GET` / `POST` | `/api/watchlist` | List / add watchlist entries. |
+| `PATCH` / `DELETE` | `/api/watchlist/{id}` | Rename, pause or remove an entry. |
+| `POST` | `/api/scans/run` | Start a scan (all active entries, `watchlist_ids`, or ad-hoc `urls`). |
+| `POST` | `/api/scans/stop` | Request a graceful stop. |
+| `GET` | `/api/scans/status` | Live progress, counters and log. |
+| `GET` | `/api/scans` | Scan history. |
+| `GET` | `/api/matches?status=…` | Findings (`all`, `pending`, `verified`, `false_positive`). |
+| `GET` / `PATCH` / `DELETE` | `/api/matches/{id}` | Read, review (`{"status": …}`) or delete a finding. |
+| `GET` | `/api/matches/{id}/evidence?kind=reference\|matched\|screenshot\|bundle` | Evidence files; `bundle` requires `verified` (409 otherwise). |
+| `GET` | `/api/matches/{id}/report` | Plain-text report + metadata JSON. |
+| `POST` | `/api/test-pipeline` | Run the in-app engine self-test. |
+
+## 9. Project layout
+
+```text
+kidguard-local/
+├── backend/
+│   ├── main.py             # FastAPI app, endpoints, scan manager, SPA serving
+│   ├── database.py         # SQLite schema + CRUD
+│   ├── vision_engine.py    # pHash, InsightFace embeddings, matching rules
+│   ├── scanner.py          # Playwright scanner, image fetch, evidence capture
+│   ├── self_test.py        # In-app engine validation
+│   ├── evidence.py         # Evidence locking, reports, zip bundles
+│   ├── paths.py            # Local data layout
+│   ├── requirements.txt
+│   ├── requirements-dev.txt
+│   └── tests/              # pytest suite (unit + real-scanner integration)
+├── frontend/
+│   └── src/
+│       ├── App.jsx
+│       ├── api.js
+│       └── components/     # VaultManager, WatchlistManager, ScanRunner, MatchReviewTable, ui
+├── data/                   # git-ignored: vault, evidence, database
+├── start.sh / start.bat    # one-command launchers
+└── README.md
+```
+
+## 10. Troubleshooting
+
+| Symptom | What to do |
+| --- | --- |
+| `Facial matching unavailable` badge / self-test warns about InsightFace | Install build tools (`xcode-select --install` on macOS, `sudo apt install build-essential python3-dev` on Debian/Ubuntu, "Desktop development with C++" on Windows) and re-run `pip install insightface`. Until then KidGuard runs in hash-only mode, which still catches copies of known photos. |
+| First face check hangs for a while | InsightFace is downloading `buffalo_s` (~280 MB) into `~/.insightface/models`. One time only; wait for it to finish. |
+| `Address already in use` | Another KidGuard (or app) is using port 8000. Run `PORT=8010 ./start.sh`. |
+| Scan says `Could not open page` | The page may be offline, private, or blocking bots. Public **previews** work; full feeds behind a login do not. |
+| Scan says `Login wall encountered – partial scan` | Expected on many social platforms. KidGuard closes cookie/login overlays, captures what is publicly visible and tells you the scan was partial. |
+| `browser was not found` / Playwright error | Run `.venv/bin/playwright install chromium` (Windows: `.venv\Scripts\playwright install chromium`). |
+| Dashboard shows a "build missing" message | Run `cd frontend && npm install && npm run build`. |
+| Photos of a *different* child match | Raise the facial threshold (0.60–0.70) and mark such findings as **False positive** so they are skipped in future scans. |
+| My child appears in a photo but nothing was found | Add more reference photos (different angles/ages), lower the facial threshold slightly, or scan the direct image/page URL. |
+| Windows: `pip install insightface` fails | Use Python 3.10–3.12 (not 3.13), install "Desktop development with C++" from Visual Studio Build Tools, then retry. `KIDGUARD_DISABLE_FACE=1` works without it. |
+
+Logs from `start.sh` are printed in the terminal; the backend also logs to it (`kidguard.*`).
+
+## 11. Limitations and responsible use
+
+- **Phase 1 scope:** detection and evidence only. No automated reporting, no platform APIs, no
+  takedown submission.
+- **Not legal advice.** A finding is a lead, not proof. Verify context (family accounts, school
+  consent lists) before making allegations or filing reports.
+- **Public pages only.** KidGuard visits pages as an anonymous visitor. Do not use it to access
+  private data, and respect the terms of service of the sites you scan. Keep the scan delays
+  polite; aggressive scanning can get your IP blocked.
+- **CPU cost.** Face analysis is the slow part: roughly 0.1–0.5 s per image on a modern laptop.
+  Use `max_faces_per_page` and `max_images_per_page` to keep runs short.
+- **Accuracy is probabilistic.** Resized/cropped/filtered copies are the sweet spot. Screenshots
+  of screens, extreme rotation, heavy occlusion or very low resolution may be missed.
+- **You are the data controller.** `data/` contains sensitive images of a child. Encrypt your disk
+  (FileVault/BitLocker), and be careful where you copy evidence bundles.
+- **HEIC/HEIF** photos are not decoded out of the box; export them as JPEG first.
+
+## 12. License
+
+MIT — see [LICENSE](LICENSE). Use it, fork it, improve it, and keep children's photos on their
+parents' machines.

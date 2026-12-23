@@ -1,0 +1,360 @@
+"""Local computer-vision engine: perceptual hashing + facial embeddings.
+
+Nothing here touches the network. InsightFace runs its ONNX models on the CPU
+(``CPUExecutionProvider``) and the model files are downloaded once by the
+InsightFace library itself, then reused forever from the local model cache.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import imagehash
+import numpy as np
+from PIL import Image, ImageOps
+
+logger = logging.getLogger("kidguard.vision")
+
+PHASH_BITS = 64
+FACE_ENGINE_DISABLED = os.environ.get("KIDGUARD_DISABLE_FACE", "").lower() in {
+    "1",
+    "true",
+    "yes",
+}
+FACE_MODEL_NAME = os.environ.get("KIDGUARD_FACE_MODEL", "buffalo_s")
+EMBEDDING_SIZE = 512
+# pHash is coarse: two different people can share a layout-heavy hash. When both
+# images contain a face, a hash match below this similarity is treated as a
+# coincidence instead of a leak.
+FACE_CONFLICT_THRESHOLD = 0.25
+# Smallest face crop (pixels) we bother embedding; below this accuracy collapses.
+MIN_FACE_PIXELS = 48
+
+_face_lock = threading.Lock()
+_face_app: Any = None
+_face_error: str | None = None
+_face_attempted = False
+_face_ready = threading.Event()
+
+
+@dataclass
+class Face:
+    bbox: tuple[float, float, float, float]
+    det_score: float
+    embedding: np.ndarray = field(repr=False)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "bbox": [round(float(v), 1) for v in self.bbox],
+            "det_score": round(float(self.det_score), 3),
+        }
+
+
+@dataclass
+class ImageAnalysis:
+    path: Path
+    width: int
+    height: int
+    phash: int
+    faces: list[Face] = field(default_factory=list)
+
+    @property
+    def phash_hex(self) -> str:
+        return phash_to_hex(self.phash)
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "width": self.width,
+            "height": self.height,
+            "phash": self.phash_hex,
+            "faces": [face.as_dict() for face in self.faces],
+        }
+
+
+# --------------------------------------------------------------------------- #
+# Perceptual hashing
+# --------------------------------------------------------------------------- #
+def phash_to_hex(value: int) -> str:
+    return f"{value:016x}"
+
+
+def phash_from_hex(value: str) -> int:
+    return int(str(value), 16)
+
+
+def hamming_distance(a: int, b: int) -> int:
+    return (a ^ b).bit_count()
+
+
+def compute_phash(image: Image.Image) -> int:
+    hashed = imagehash.phash(image.convert("RGB"), hash_size=8)
+    bits = hashed.hash.flatten()
+    value = 0
+    for bit in bits:
+        value = (value << 1) | int(bool(bit))
+    return value
+
+
+def phash_similarity(distance: int) -> float:
+    """Map a 64-bit Hamming distance onto a 0-100 confidence percentage."""
+    return round(max(0.0, 1.0 - (distance / PHASH_BITS)) * 100, 1)
+
+
+def load_image(path: str | Path) -> Image.Image:
+    """Open an image, apply EXIF orientation, and drop any embedded metadata."""
+    with Image.open(path) as raw:
+        image = ImageOps.exif_transpose(raw)
+        image.load()
+        return image.convert("RGB")
+
+
+def normalize_image(
+    source: str | Path, destination: str | Path, *, max_side: int = 2000
+) -> Image.Image:
+    """Save a privacy-safe copy (no EXIF GPS) for the vault."""
+    image = load_image(source)
+    image.thumbnail((max_side, max_side), Image.LANCZOS)
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    image.save(destination, format="JPEG", quality=92, optimize=True)
+    return image
+
+
+# --------------------------------------------------------------------------- #
+# Facial embeddings (InsightFace, CPU only)
+# --------------------------------------------------------------------------- #
+def _get_face_app() -> Any:
+    """Lazily load the ONNX model once; other threads wait for that load."""
+    global _face_app, _face_error, _face_attempted
+    if FACE_ENGINE_DISABLED:
+        _face_error = "Facial recognition disabled by KIDGUARD_DISABLE_FACE."
+        return None
+    if _face_app is not None:
+        return _face_app
+    if _face_attempted and _face_ready.is_set():
+        return None
+    with _face_lock:
+        if _face_app is not None:
+            return _face_app
+        if _face_attempted:
+            return None
+        _face_attempted = True
+        try:
+            import onnxruntime  # noqa: F401  (imported for a clearer error message)
+            from insightface.app import FaceAnalysis
+
+            app = FaceAnalysis(
+                name=FACE_MODEL_NAME,
+                providers=["CPUExecutionProvider"],
+                allowed_modules=["detection", "recognition"],
+            )
+            app.prepare(ctx_id=-1, det_size=(640, 640))
+            _face_app = app
+            _face_error = None
+            logger.info("InsightFace model '%s' ready on CPU", FACE_MODEL_NAME)
+        except Exception as exc:  # pragma: no cover - depends on host install
+            _face_error = f"{type(exc).__name__}: {exc}"
+            logger.warning("Facial recognition unavailable: %s", _face_error)
+        finally:
+            _face_ready.set()
+    return _face_app
+
+
+def warm_up() -> None:
+    _get_face_app()
+
+
+def engine_status() -> dict[str, Any]:
+    app = _get_face_app()
+    return {
+        "phash": {"available": True, "bits": PHASH_BITS},
+        "face": {
+            "available": app is not None,
+            "model": FACE_MODEL_NAME,
+            "provider": "CPUExecutionProvider",
+            "embedding_size": EMBEDDING_SIZE,
+            "error": None
+            if app is not None
+            else (_face_error or "Model not loaded yet."),
+        },
+    }
+
+
+def _embedding_from_face(face: Any) -> np.ndarray:
+    vector = np.asarray(getattr(face, "normed_embedding", None), dtype=np.float32)
+    if vector.size == 0:
+        vector = np.asarray(face.embedding, dtype=np.float32)
+        norm = float(np.linalg.norm(vector)) or 1.0
+        vector = vector / norm
+    return vector.reshape(-1).astype(np.float32)
+
+
+def detect_faces(image: Image.Image, *, max_faces: int = 20) -> list[Face]:
+    app = _get_face_app()
+    if app is None:
+        return []
+    rgb = np.asarray(image, dtype=np.uint8)
+    bgr = rgb[:, :, ::-1].copy()
+    with _face_lock:
+        detected = app.get(bgr, max_num=max(1, max_faces))
+    faces: list[Face] = []
+    for face in detected:
+        x1, y1, x2, y2 = (float(v) for v in face.bbox[:4])
+        if (x2 - x1) < MIN_FACE_PIXELS or (y2 - y1) < MIN_FACE_PIXELS:
+            continue
+        faces.append(
+            Face(
+                bbox=(x1, y1, x2, y2),
+                det_score=float(getattr(face, "det_score", 0.0)),
+                embedding=_embedding_from_face(face),
+            )
+        )
+    faces.sort(key=lambda f: f.det_score, reverse=True)
+    return faces
+
+
+def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
+    a = np.asarray(a, dtype=np.float32).reshape(-1)
+    b = np.asarray(b, dtype=np.float32).reshape(-1)
+    if a.size == 0 or b.size != a.size:
+        return 0.0
+    denom = float(np.linalg.norm(a) * np.linalg.norm(b))
+    if denom == 0.0:
+        return 0.0
+    return float(np.clip(np.dot(a, b) / denom, -1.0, 1.0))
+
+
+def analyze_image(
+    path: str | Path,
+    *,
+    detect_faces_enabled: bool = True,
+    max_faces: int = 20,
+) -> ImageAnalysis:
+    image = load_image(path)
+    phash = compute_phash(image)
+    faces = detect_faces(image, max_faces=max_faces) if detect_faces_enabled else []
+    return ImageAnalysis(
+        path=Path(path),
+        width=image.width,
+        height=image.height,
+        phash=phash,
+        faces=faces,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Matching
+# --------------------------------------------------------------------------- #
+def _face_reason(similarity: float, threshold: float) -> str:
+    return (
+        f"Face similarity {similarity * 100:.1f}% meets the {threshold * 100:.0f}% threshold — "
+        "a different photo showing the same child's face."
+    )
+
+
+def _phash_reason(distance: int) -> str:
+    if distance == 0:
+        return "Perceptual hash is identical (0/64 bits differ) — the same image, untouched."
+    return (
+        f"Perceptual hash differs by {distance}/64 bits — a resized, cropped, re-compressed "
+        "or filtered copy of this vault photo."
+    )
+
+
+def match_analysis(
+    analysis: ImageAnalysis,
+    vault_index: Iterable[dict[str, Any]],
+    settings: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Return the single strongest vault match for a scanned image, if any."""
+    hash_threshold = int(settings.get("phash_hamming_threshold", 10))
+    face_threshold = float(settings.get("face_similarity_threshold", 0.55))
+
+    best_hash: tuple[int, dict[str, Any]] | None = None
+    best_face: tuple[float, dict[str, Any], np.ndarray] | None = None
+
+    candidates = list(vault_index)
+    for entry in candidates:
+        try:
+            distance = hamming_distance(analysis.phash, phash_from_hex(entry["phash"]))
+        except (ValueError, TypeError):
+            continue
+        if best_hash is None or distance < best_hash[0]:
+            best_hash = (distance, entry)
+
+        for reference in entry.get("embeddings", []):
+            for face in analysis.faces:
+                similarity = cosine_similarity(face.embedding, reference["vector"])
+                if best_face is None or similarity > best_face[0]:
+                    best_face = (similarity, entry, reference["vector"])
+
+    if best_hash and best_hash[0] <= hash_threshold:
+        distance, entry = best_hash
+        similarity = round(1.0 - distance / PHASH_BITS, 4)
+        face_sim = None
+        if best_face and best_face[1]["id"] == entry["id"]:
+            face_sim = round(float(best_face[0]), 4)
+        reason = _phash_reason(distance)
+        if distance > 0 and face_sim is not None:
+            reason += f" Facial similarity also {face_sim * 100:.1f}%."
+        return {
+            "vault_photo_id": entry["id"],
+            "match_type": "exact" if distance == 0 else "edited",
+            "confidence": phash_similarity(distance),
+            "phash_distance": distance,
+            "face_similarity": face_sim,
+            "reason": reason,
+        }
+
+    if best_face and best_face[0] >= face_threshold:
+        similarity, entry, _ = best_face
+        return {
+            "vault_photo_id": entry["id"],
+            "match_type": "facial",
+            "confidence": round(float(similarity) * 100, 1),
+            "phash_distance": best_hash[0] if best_hash else PHASH_BITS,
+            "face_similarity": round(float(similarity), 4),
+            "reason": _face_reason(float(similarity), face_threshold),
+        }
+
+    return None
+
+
+def compare_embeddings(a: np.ndarray, b: np.ndarray) -> float:
+    """Public helper used by the self-test screen."""
+    return cosine_similarity(a, b)
+
+
+def best_face_similarity(
+    faces: Iterable[Face], vault_entry: dict[str, Any]
+) -> float | None:
+    """Highest similarity between detected faces and a vault photo's faces.
+
+    ``None`` means the comparison is not possible (no face on either side), in
+    which case a pHash match cannot be cross-checked and stands on its own.
+    """
+    references = [ref["vector"] for ref in vault_entry.get("embeddings", [])]
+    detections = list(faces)
+    if not references or not detections:
+        return None
+    best = max(
+        cosine_similarity(face.embedding, reference)
+        for face in detections
+        for reference in references
+    )
+    return round(float(best), 4)
+
+
+def find_vault_entry(
+    vault_index: Iterable[dict[str, Any]], photo_id: int
+) -> dict[str, Any] | None:
+    for entry in vault_index:
+        if entry.get("id") == photo_id:
+            return entry
+    return None

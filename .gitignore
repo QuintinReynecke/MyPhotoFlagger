@@ -1,0 +1,22 @@
+# Local environment
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+Thumbs.db
+*.log
+
+# Node
+node_modules/
+frontend/dist/
+.vite/
+
+# Private data: vault photos, evidence, database, caches
+data/*
+!data/.gitkeep
+
+# Local env overrides
+.env

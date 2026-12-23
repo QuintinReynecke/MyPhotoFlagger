@@ -1,0 +1,238 @@
+import uuid
+
+import database
+import numpy as np
+import paths
+import pytest
+import vision_engine
+
+
+def _add_photo(phash: str, faces=()):
+    return database.add_vault_photo(
+        filename="ref.jpg",
+        rel_path=f"vault/ref_{uuid.uuid4().hex[:8]}.jpg",
+        phash=phash,
+        width=100,
+        height=100,
+        byte_size=1234,
+        faces=faces,
+    )
+
+
+def _face(vector):
+    return {
+        "embedding": np.asarray(vector, dtype="float32"),
+        "det_score": 0.9,
+        "bbox": [0, 0, 10, 10],
+    }
+
+
+def test_default_settings_are_parent_friendly():
+    settings = database.get_settings()
+    assert settings["face_similarity_threshold"] == 0.55
+    assert settings["phash_hamming_threshold"] == 10
+    assert settings["min_image_dimension"] == 150
+
+
+def test_settings_are_clamped_to_safe_ranges():
+    updated = database.update_settings(
+        {
+            "face_similarity_threshold": 0.99,
+            "phash_hamming_threshold": 500,
+            "min_image_dimension": 1,
+        }
+    )
+    assert updated["face_similarity_threshold"] == 0.95
+    assert updated["phash_hamming_threshold"] == 32
+    assert updated["min_image_dimension"] == 32
+
+    low = database.update_settings({"face_similarity_threshold": 0.1})
+    assert low["face_similarity_threshold"] == 0.30
+
+
+def test_unknown_setting_is_rejected():
+    with pytest.raises(ValueError):
+        database.update_settings({"nonsense": 1})
+
+
+def test_settings_persist():
+    database.update_settings({"face_similarity_threshold": 0.62})
+    assert database.get_settings()["face_similarity_threshold"] == 0.62
+
+
+def test_vault_photo_faces_and_index():
+    photo = _add_photo(
+        "00000000000000ff", [_face([1.0, 0.0, 0.0]), _face([0.0, 1.0, 0.0])]
+    )
+    assert photo["face_count"] == 2
+    photos = database.list_vault_photos()
+    assert len(photos) == 1
+
+    index = database.vault_index()
+    assert index[0]["id"] == photo["id"]
+    assert len(index[0]["embeddings"]) == 2
+    assert index[0]["embeddings"][0]["vector"].shape == (3,)
+
+
+def test_delete_vault_photo_removes_embeddings():
+    photo = _add_photo("00000000000000ff", [_face([1.0, 0.0])])
+    assert database.delete_vault_photo(photo["id"]) is not None
+    assert database.list_vault_photos() == []
+    assert database.vault_index() == []
+
+
+def test_duplicate_phash_lookup():
+    _add_photo("00000000000000aa")
+    assert database.find_vault_photo_by_hash("00000000000000aa") is not None
+    assert database.find_vault_photo_by_hash("ffffffffffffffff") is None
+
+
+def test_watchlist_crud_and_unique_url():
+    entry = database.add_watchlist_entry("Grandma FB", "https://facebook.com/grandma")
+    assert entry["active"] == 1
+    with pytest.raises(Exception):
+        database.add_watchlist_entry("Duplicate", "https://facebook.com/grandma")
+
+    updated = database.update_watchlist_entry(entry["id"], active=0, label="Renamed")
+    assert updated["active"] == 0
+    assert updated["label"] == "Renamed"
+
+    assert database.delete_watchlist_entry(entry["id"]) is True
+    assert database.list_watchlist() == []
+
+
+def test_scan_lifecycle_and_interruption_marking():
+    scan_id = database.create_scan(2)
+    scan = database.get_scan(scan_id)
+    assert scan["status"] == "running"
+
+    database.finish_scan(
+        scan_id,
+        status="completed",
+        pages_scanned=2,
+        images_scanned=10,
+        matches_found=1,
+        login_walls=0,
+        message="done",
+        log=[{"level": "info", "message": "hello"}],
+    )
+    finished = database.get_scan(scan_id)
+    assert finished["status"] == "completed"
+    assert finished["images_scanned"] == 10
+    assert finished["log"][0]["message"] == "hello"
+
+    database.create_scan(1)
+    database.mark_interrupted_scans()
+    assert database.list_scans()[0]["status"] == "interrupted"
+
+
+def _match(**overrides):
+    photo_id = overrides.pop("vault_photo_id", None)
+    if photo_id is None:
+        photo_id = _add_photo("0000000000000001")["id"]
+    payload = {
+        "vault_photo_id": photo_id,
+        "watchlist_id": None,
+        "watchlist_label": "Daycare blog",
+        "account_name": "Little Sprouts",
+        "page_title": "Gallery",
+        "page_url": "https://example.com/gallery",
+        "domain": "example.com",
+        "image_url": "https://example.com/a.jpg",
+        "match_type": "edited",
+        "confidence": 92.2,
+        "phash_distance": 5,
+        "face_similarity": None,
+        "reason": "resized copy",
+    }
+    payload.update(overrides)
+    return database.add_match(**payload)
+
+
+def test_matches_are_hidden_after_false_positive():
+    _match()
+    match = _match(image_url="https://example.com/b.jpg", status="false_positive")
+    assert len(database.list_matches(status="all")) == 2
+    assert [m["id"] for m in database.list_matches(status="pending")] == [
+        database.list_matches()[0]["id"]
+    ]
+    assert [m["id"] for m in database.list_matches(status="false_positive")] == [
+        match["id"]
+    ]
+
+
+def test_dismissals_ignore_url_and_near_duplicate_hashes():
+    photo = _add_photo("0000000000000001")
+    database.add_dismissal(
+        match_id=1,
+        vault_photo_id=photo["id"],
+        found_phash="ff00000000000000",
+        image_url="https://example.com/a.jpg",
+        page_url="https://example.com/gallery",
+    )
+    assert database.is_dismissed(
+        vault_photo_id=photo["id"],
+        found_phash="0000000000000000",
+        image_url="https://example.com/a.jpg",
+        page_url="https://example.com/gallery",
+    )
+    # Different URL but a near-identical found image is also ignored.
+    assert database.is_dismissed(
+        vault_photo_id=photo["id"],
+        found_phash="fe00000000000000",
+        image_url="https://example.com/other.jpg",
+        page_url="https://other.example.com/",
+    )
+    # A genuinely different image is not ignored.
+    assert not database.is_dismissed(
+        vault_photo_id=photo["id"],
+        found_phash="0f0f0f0f0f0f0f0f",
+        image_url="https://example.com/other.jpg",
+        page_url="https://other.example.com/",
+    )
+
+
+def test_deleting_vault_photo_cascades_to_matches():
+    match = _match()
+    database.delete_vault_photo(int(match["vault_photo_id"]))
+    assert database.get_match(match["id"]) is None
+
+
+def test_stats_summary():
+    photo = _add_photo("0000000000000001", [_face([1.0])])
+    database.add_watchlist_entry("Blog", "https://example.com")
+    _match(vault_photo_id=photo["id"])
+    database.add_match(
+        vault_photo_id=photo["id"],
+        watchlist_id=None,
+        watchlist_label="",
+        account_name="",
+        page_title="",
+        page_url="https://example.com/x",
+        domain="example.com",
+        image_url="https://example.com/x.jpg",
+        match_type="facial",
+        confidence=70,
+        phash_distance=64,
+        status="verified",
+    )
+    summary = database.stats()
+    assert summary["vault_photos"] == 1
+    assert summary["vault_faces"] == 1
+    assert summary["active_watchlist"] == 1
+    assert summary["pending_matches"] == 1
+    assert summary["verified_matches"] == 1
+
+
+def test_evidence_paths_helpers():
+    photo = _add_photo("0000000000000001")
+    target = paths.vault_dir() / "x.jpg"
+    target.write_bytes(b"data")
+    rel = paths.to_rel(target)
+    assert rel == "vault/x.jpg"
+    assert paths.from_rel(rel) == target.resolve()
+    assert database.get_vault_photo(photo["id"])["rel_path"].startswith("vault/ref_")
+
+    # Vision helpers shared with the dismissal logic
+    assert vision_engine.phash_from_hex("00000000000000ff") == 255
+    assert vision_engine.hamming_distance(0b101, 0b001) == 1

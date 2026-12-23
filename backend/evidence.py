@@ -1,0 +1,208 @@
+"""Evidence handling: locking verified findings and exporting a .zip bundle.
+
+Everything is written under ``data/evidence`` on the local disk. Bundles are only
+created when the parent asks for one.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import database
+import paths
+
+
+def sha256_of(path: Path) -> str | None:
+    if not path or not path.exists():
+        return None
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def case_id(match: dict[str, Any]) -> str:
+    return f"KIDGUARD-MATCH-{int(match['id']):06d}"
+
+
+def build_metadata(match: dict[str, Any]) -> dict[str, Any]:
+    photo = database.get_vault_photo(int(match["vault_photo_id"])) or {}
+    reference = paths.from_rel(photo.get("rel_path"))
+    matched = paths.from_rel(match.get("image_rel"))
+    screenshot = paths.from_rel(match.get("screenshot_rel"))
+    return {
+        "case_id": case_id(match),
+        "generated_at": database.utcnow(),
+        "generator": "KidGuard Local (local-only open-source build)",
+        "privacy_notice": (
+            "This evidence bundle was generated on the owner's local computer. "
+            "No photo, URL or metadata was uploaded to any cloud service."
+        ),
+        "child_reference_photo": {
+            "vault_photo_id": match["vault_photo_id"],
+            "filename": photo.get("filename"),
+            "perceptual_hash": photo.get("phash"),
+            "faces_detected": photo.get("face_count"),
+            "sha256": sha256_of(reference) if reference else None,
+        },
+        "found_at": {
+            "account_or_site": match.get("account_name"),
+            "watchlist_label": match.get("watchlist_label"),
+            "page_title": match.get("page_title"),
+            "page_url": match.get("page_url"),
+            "domain": match.get("domain"),
+            "image_url": match.get("image_url"),
+            "discovered_at": match.get("discovered_at"),
+        },
+        "match_analysis": {
+            "type": match.get("match_type"),
+            "confidence_percent": match.get("confidence"),
+            "perceptual_hash_distance_out_of_64": match.get("phash_distance"),
+            "face_similarity": match.get("face_similarity"),
+            "explanation": match.get("reason"),
+        },
+        "review": {
+            "status": match.get("status"),
+            "reviewed_at": match.get("reviewed_at"),
+        },
+        "files": {
+            "screenshot": "screenshot.png" if screenshot else None,
+            "matched_image": "matched_image.jpg" if matched else None,
+            "reference_photo": "reference_photo.jpg" if reference else None,
+            "screenshot_sha256": sha256_of(screenshot) if screenshot else None,
+            "matched_image_sha256": sha256_of(matched) if matched else None,
+        },
+    }
+
+
+def build_report(match: dict[str, Any]) -> str:
+    metadata = build_metadata(match)
+    found = metadata["found_at"]
+    analysis = metadata["match_analysis"]
+    reference = metadata["child_reference_photo"]
+    return "\n".join(
+        [
+            "KIDGUARD LOCAL — EVIDENCE REPORT",
+            "=" * 60,
+            f"Case ID ............. {metadata['case_id']}",
+            f"Generated (UTC) ..... {metadata['generated_at']}",
+            f"Review status ....... {metadata['review']['status']}",
+            f"Reviewed at (UTC) ... {metadata['review']['reviewed_at'] or 'not reviewed'}",
+            "",
+            "WHO PUBLISHED THE PHOTO",
+            f"  Account / site .... {found['account_or_site'] or 'unknown'}",
+            f"  Watchlist label ... {found['watchlist_label'] or 'n/a'}",
+            f"  Domain ............ {found['domain']}",
+            "",
+            "WHERE IT WAS PUBLISHED",
+            f"  Page title ........ {found['page_title']}",
+            f"  Page URL .......... {found['page_url']}",
+            f"  Image URL ......... {found['image_url']}",
+            f"  Discovered at ..... {found['discovered_at']}",
+            "",
+            "WHY IT MATCHED",
+            f"  Match type ........ {analysis['type']}",
+            f"  Confidence ........ {analysis['confidence_percent']}%",
+            f"  pHash distance .... {analysis['perceptual_hash_distance_out_of_64']} / 64 bits",
+            f"  Face similarity ... {analysis['face_similarity']}",
+            f"  Explanation ....... {analysis['explanation']}",
+            "",
+            "REFERENCE PHOTO",
+            f"  Vault photo ID .... {reference['vault_photo_id']}",
+            f"  File name ......... {reference['filename']}",
+            f"  SHA-256 ........... {reference['sha256']}",
+            "",
+            "FILES IN THIS BUNDLE",
+            f"  screenshot.png ....... full-page screenshot proof (SHA-256 {metadata['files']['screenshot_sha256']})",
+            f"  matched_image.jpg .... local copy of the found image (SHA-256 {metadata['files']['matched_image_sha256']})",
+            "  reference_photo.jpg .. the approved vault photo used for comparison",
+            "  metadata.json ........ machine-readable version of this report",
+            "",
+            metadata["privacy_notice"],
+            "",
+        ]
+    )
+
+
+def _copy_if_exists(source: str | None, destination: Path) -> bool:
+    path = paths.from_rel(source)
+    if path is None or not path.exists():
+        return False
+    if path.resolve() == destination.resolve():
+        return True
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(path, destination)
+    return True
+
+
+def lock_verified_evidence(match: dict[str, Any]) -> dict[str, Any]:
+    """Copy evidence into the immutable verified folder and refresh the report."""
+    target_dir = paths.verified_evidence_dir() / f"match_{int(match['id'])}"
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    _copy_if_exists(match.get("screenshot_rel"), target_dir / "screenshot.png")
+    _copy_if_exists(match.get("image_rel"), target_dir / "matched_image.jpg")
+    photo = database.get_vault_photo(int(match["vault_photo_id"])) or {}
+    _copy_if_exists(photo.get("rel_path"), target_dir / "reference_photo.jpg")
+
+    fresh = database.get_match(int(match["id"])) or match
+    fresh["status"] = "verified"
+    (target_dir / "metadata.json").write_text(
+        json.dumps(build_metadata(fresh), indent=2), encoding="utf-8"
+    )
+    (target_dir / "report.txt").write_text(build_report(fresh), encoding="utf-8")
+
+    return (
+        database.update_match(
+            int(match["id"]),
+            image_rel=paths.to_rel(target_dir / "matched_image.jpg")
+            if (target_dir / "matched_image.jpg").exists()
+            else match.get("image_rel"),
+            screenshot_rel=paths.to_rel(target_dir / "screenshot.png")
+            if (target_dir / "screenshot.png").exists()
+            else match.get("screenshot_rel"),
+            evidence_dir=paths.to_rel(target_dir),
+        )
+        or fresh
+    )
+
+
+def build_bundle(match: dict[str, Any]) -> Path:
+    """Zip the evidence for one finding (rebuilds the report each time)."""
+    target_dir = paths.verified_evidence_dir() / f"match_{int(match['id'])}"
+    if not target_dir.exists():
+        locked = lock_verified_evidence(match)
+        target_dir = paths.verified_evidence_dir() / f"match_{int(locked['id'])}"
+
+    fresh = database.get_match(int(match["id"])) or match
+    (target_dir / "metadata.json").write_text(
+        json.dumps(build_metadata(fresh), indent=2), encoding="utf-8"
+    )
+    (target_dir / "report.txt").write_text(build_report(fresh), encoding="utf-8")
+
+    paths.bundle_dir().mkdir(parents=True, exist_ok=True)
+    bundle_path = paths.bundle_dir() / f"{case_id(fresh)}_evidence.zip"
+    with zipfile.ZipFile(bundle_path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for file in sorted(target_dir.glob("*")):
+            if file.is_file():
+                archive.write(file, arcname=file.name)
+    database.update_match(int(match["id"]), bundle_rel=paths.to_rel(bundle_path))
+    return bundle_path
+
+
+def remove_evidence(match: dict[str, Any]) -> None:
+    target_dir = paths.verified_evidence_dir() / f"match_{int(match['id'])}"
+    if target_dir.exists():
+        shutil.rmtree(target_dir, ignore_errors=True)
+    for rel in (match.get("image_rel"), match.get("screenshot_rel")):
+        path = paths.from_rel(rel)
+        if path and path.exists() and paths.pending_evidence_dir() in path.parents:
+            path.unlink(missing_ok=True)
+    bundle_path = paths.bundle_dir() / f"{case_id(match)}_evidence.zip"
+    bundle_path.unlink(missing_ok=True)
