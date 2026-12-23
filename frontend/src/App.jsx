@@ -4,6 +4,7 @@ import DiscoverPanel from "./components/DiscoverPanel";
 import MatchReviewTable from "./components/MatchReviewTable";
 import QuickScan from "./components/QuickScan";
 import ScanRunner from "./components/ScanRunner";
+import SitesManager from "./components/SitesManager";
 import VaultManager from "./components/VaultManager";
 import WatchlistManager from "./components/WatchlistManager";
 import { Badge, Icon, ToastProvider, useToast } from "./components/ui";
@@ -21,12 +22,13 @@ const SECTIONS = [
     id: "more",
     label: "More options",
     icon: "folder",
-    hint: "Saved sites, self-test, history",
+    hint: "Sites, self-test, history",
   },
 ];
 
 /* The optional tools. Reachable, but never in the parent's way. */
 const EXTRAS = [
+  { id: "settings", label: "Sites & settings", icon: "settings" },
   { id: "watchlist", label: "Saved sites", icon: "globe" },
   { id: "vault", label: "Saved photos", icon: "image" },
   { id: "scan", label: "Watchlist scan", icon: "radar" },
@@ -103,7 +105,7 @@ function MoreOptions({
   onMatchFound,
   refreshStats,
 }) {
-  const active = EXTRA_IDS.includes(section) ? section : "watchlist";
+  const active = EXTRA_IDS.includes(section) ? section : "settings";
   return (
     <div className="space-y-5">
       <div>
@@ -114,9 +116,9 @@ function MoreOptions({
           More options
         </h1>
         <p className="mt-2 max-w-2xl text-sm leading-relaxed text-ink-soft">
-          You do not need any of this to scan a photo. These are the extra
-          tools: sites you want checked again, the self-test, and the full
-          history.
+          You do not need any of this to scan a photo. Choose which sites are
+          checked, add ones you found, save a profile link, run the self-test,
+          and read the full history.
         </p>
       </div>
 
@@ -138,7 +140,9 @@ function MoreOptions({
         ))}
       </div>
 
-      {active === "watchlist" ? (
+      {active === "settings" ? (
+        <SitesManager />
+      ) : active === "watchlist" ? (
         <WatchlistManager onScanQueued={() => navigate("scan")} />
       ) : active === "vault" ? (
         <VaultManager onChanged={refreshStats} />

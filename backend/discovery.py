@@ -772,7 +772,9 @@ class DiscoveryManager:
                 engines = [key for key in engines if key != "expand"]
                 if not engines:
                     raise RuntimeError(
-                        "Site expansion needs a watchlist entry or a seed URL."
+                        "There is nothing to check yet: switch a site on under "
+                        "More options → Sites & settings, or allow the internet search "
+                        "engines to look for the photo across the whole web."
                     )
 
         scan_id = database.create_scan(max(1, len(engines) + len(seeds)))
@@ -1039,7 +1041,6 @@ class DiscoveryManager:
                     )
                     break
             self._status["sources"] = sources
-        sources_module.record_outcome(source)
 
     def _record(self, run: EngineRun) -> None:
         with self._lock:

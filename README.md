@@ -126,6 +126,9 @@ Add a photo  →  Scan the internet  →  What was found
    engines where the photo appears (Google Lens and Yandex), opens what they return, adds the sites
    you saved under *More options → Saved sites*, and compares every picture it finds with yours —
    on this computer, with the local matcher.
+   What it looks at is the list under *More options → Sites & settings*: Instagram, TikTok,
+   Facebook, Pinterest, Meta (Threads), WhatsApp, Reddit, X, YouTube and the open Internet, all
+   switched on to begin with, plus any site you add there. Switch one off and it is left alone.
    Each new search starts from a blank list: the previous search's *pending* findings are cleared
    so its results never clutter the new ones, and verified leaks and false positives are kept
    because you already made a decision on those.
@@ -318,6 +321,29 @@ scanned image ─┬─ pHash, best of its own rotations (≤ threshold → exac
 Every image that does **not** match is deleted immediately from the temporary scan cache; only
 findings keep a copy, plus one screenshot per matched page.
 
+### Sites we check (Settings)
+*More options → Sites & settings* is one list of every place KidGuard can look, and the only
+thing that decides what a search touches:
+
+| Column | Meaning |
+| --- | --- |
+| Switch | Whether the site is checked. Everything starts switched on. |
+| Name + address | The platform or page, with the public front page it opens. |
+| Status | `Connected` — the last search read photos there; `Login wall` — the public view was blocked (your own session can read more); `Not checked yet` — run a search to test it; `Could not open` — the page did not load; `Needs your permission` — the Internet row sends the photo to Google Lens and Yandex, which stays off until you allow it in the search step. |
+| Selected / Off | Same as the switch, readable at a glance. |
+
+- **Add a site** you found yourself — a daycare gallery, a sports club page, a blog post. It is
+  checked with everything else, and only the address you give is opened.
+- **Select all / Select none** flips the whole list; the default list is all-on out of the box.
+- **Clear all** starts from scratch: every site you added and every saved profile link is removed
+  and the rest is switched off. Findings, photos and evidence are untouched, and
+  *Restore the default list* brings the defaults back.
+- A profile link saved under *Saved sites* is preferred over the platform's front page — the
+  specific page is the better target — and both are listed in the per-scan checklist.
+
+WhatsApp chats are end-to-end encrypted, so no scanner can read them; public channel links still
+can, and the row says so. Meta is read through Threads and the Facebook adapter.
+
 ### Optional accuracy packs (still 100% local)
 
 The Scan tab has a card called *Accuracy packs*. Both packs are optional, downloaded once, and
@@ -442,6 +468,12 @@ about 40 seconds and need `playwright install chromium` to have been run once.
 | `DELETE` | `/api/vault/{id}` | Remove a photo and dependent findings. |
 | `GET` | `/api/vault/{id}/image?variant=thumb\|full` | Serve a vault image. |
 | `GET` | `/api/vault/{id}/reverse-search` | Engine links for manual reverse-image search. |
+| `GET` | `/api/sites` | The site roster with per-row status (`sites`, `selected`, `consent`). |
+| `POST` | `/api/sites` | Add a site (`name`, `url`) — 400 on a bad address. |
+| `PATCH` / `DELETE` | `/api/sites/{id}` | Switch a site on/off; deleting a default row switches it off, an added row is removed. |
+| `POST` | `/api/sites/select-all` | `{"enabled": true\|false}` for the whole roster. |
+| `POST` | `/api/sites/clear-all` | Remove every added site and saved link, switch the rest off. |
+| `POST` | `/api/sites/restore-defaults` | Put the built-in roster back, switched on. |
 | `GET` / `POST` | `/api/watchlist` | List / add watchlist entries. |
 | `PATCH` / `DELETE` | `/api/watchlist/{id}` | Rename, pause or remove an entry. |
 | `POST` | `/api/scans/run` | Start a scan (all active entries, `watchlist_ids`, or ad-hoc `urls`). |
@@ -490,6 +522,7 @@ kidguard-local/
 │   ├── session.py          # One-button flow: uploads kept until the parent finishes the session
 │   ├── scanner.py          # Playwright scanner, image fetch, evidence capture
 │   ├── platforms.py        # Per-platform scan plans (Facebook/Instagram/TikTok/…)
+│   ├── sources.py          # The site roster: defaults, add/clear, per-row status
 │   ├── browser.py          # Browser launch, session handling, network filters
 │   ├── probe.py            # "Check public access" probes
 │   ├── self_test.py        # In-app engine validation

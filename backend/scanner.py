@@ -25,6 +25,7 @@ import browser as browser_module
 import database
 import paths
 import platforms
+import sources
 import vision_engine
 from PIL import Image
 
@@ -266,6 +267,7 @@ class Scanner:
                     matches_before = self.outcome.matches_found
                     source = self._scan_entry(context, entry) or {}
                     source["matches"] = self.outcome.matches_found - matches_before
+                    sources.record_outcome(source)
                     self.on_source(source)
                     if index < len(entries) - 1 and not self._stopped():
                         delay = random.uniform(  # noqa: S311 - jitter, not a secret

@@ -30,6 +30,7 @@ const ICONS = {
   file: "M6 3h8l4 4v14H6zM14 3v4h4",
   cpu: "M8 8h8v8H8zM5 10h2M5 14h2M17 10h2M17 14h2M10 5v2M14 5v2M10 17v2M14 17v2",
   activities: "M3 13h3l2.5-6 3.5 12 3-8 2 2h4",
+  settings: "M4 7h9m4 0h3M4 12h3m4 0h9M4 17h11m4 0h1M15 4.5v5M9 9.5v5M17 14.5v5",
 };
 
 export function Icon({ name, className = "", filled = false }) {

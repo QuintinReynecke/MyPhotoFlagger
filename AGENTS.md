@@ -130,6 +130,20 @@ Flow: `POST /api/discover` → `DiscoveryManager` (thread) → engines propose p
   matches plus their `evidence/pending` copies; `verified` (locked evidence) and `false_positive`
   (the ignore list) survive because the parent decided on them. `DiscoveryManager.mark_cleared()`
   carries the count into the scan snapshot as `cleared`, and both scan UIs say it out loud.
+- **The site roster decides what a scan touches** (`backend/sources.py`, `sites` table,
+  `database.DEFAULT_SITES`). Every row is a target: `kind='platform'` rows open their public front
+  page, `kind='site'` rows are whatever the parent added, and the single `kind='internet'` row is
+  the gate for the reverse-image engines (`sources.engines_for`). A scan's entry list is
+  `sources.roster_entries()` plus `sources.scan_seeds()` (which puts a saved profile ahead of its
+  platform's front page). Seeding happens once, guarded by the `sites_seeded` setting, so
+  *Clear all* stays cleared across restarts; `clear_all()` also drops saved watchlist links.
+- **Roster health is written by the scanner, not by the UI** — `sources.record_outcome(source)` runs
+  for every page the scanner finishes (matched by `site_id`, then by URL, then by platform key) and
+  `sources.record_engines(runs)` fills the Internet row. Statuses are derived in
+  `sources.list_sites()`, so a row never claims more than the last page it actually opened.
+- **Tests never open the roster.** The `isolated_data` fixture calls
+  `database.set_all_sites_enabled(False)`; a test that needs the defaults asks for the `roster`
+  fixture. Without that, every scan in the suite would hit Instagram and Facebook for real.
 - **Platform coverage is reported, not implied** (`discovery.platform_coverage`): one row per
   social platform (`facebook`, `instagram`, `tiktok`, `twitter`, `reddit`, `pinterest`, `youtube`)
   plus `web`, with `checked`/`waiting`/`failed`/`saved`/`missing` derived from the source records.

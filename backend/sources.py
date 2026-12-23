@@ -67,6 +67,10 @@ def list_sites() -> list[dict[str, Any]]:
     for row in database.list_sites():
         key = _status_key(row, consent)
         label, detail, healthy = STATUS_LABELS[key]
+        enabled = bool(row.get("enabled"))
+        if not enabled:
+            detail = "Switched off — not checked"
+            healthy = False
         report.append(
             {
                 "id": int(row["id"]),
@@ -274,6 +278,8 @@ def record_outcome(source: dict[str, Any]) -> None:
         )
     if target is None:
         platform_key = str(source.get("platform") or "")
+        if not platform_key and source.get("url"):
+            platform_key = platforms.detect(str(source["url"])).key
         target = next(
             (
                 row
