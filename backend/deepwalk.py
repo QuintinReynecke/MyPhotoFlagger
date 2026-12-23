@@ -21,8 +21,9 @@ import html
 import json
 import subprocess
 import sys
+import tempfile
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -144,6 +145,45 @@ def _largest_thumbnail(
     return best
 
 
+def _iter_json_stream(text: str) -> Iterator[Any]:
+    """Read gallery-dl's output, which mixes single objects and arrays."""
+    decoder = json.JSONDecoder()
+    index = 0
+    while index < len(text):
+        if text[index] in "{[":
+            try:
+                value, index = decoder.raw_decode(text, index)
+            except json.JSONDecodeError:
+                index += 1
+                continue
+            yield value
+        else:
+            index += 1
+
+
+def _flatten_media(payload: Any) -> Iterator[dict[str, Any]]:
+    if isinstance(payload, list):
+        for entry in payload:
+            yield from _flatten_media(entry)
+    elif isinstance(payload, dict):
+        url = payload.get("url") or payload.get("file_url")
+        if url:
+            yield {**payload, "url": url}
+
+
+LOGIN_HINTS = (
+    "login",
+    "log in",
+    "401",
+    "403",
+    "checkpoint",
+    "challenge",
+    "authentication",
+    "rate limit",
+    "429",
+)
+
+
 def _gallery_dl_items(
     url: str,
     *,
@@ -151,41 +191,48 @@ def _gallery_dl_items(
     last: int,
     cookies: Path | None,
     delay: float = 2.0,
-) -> list[dict[str, Any]]:
-    """Run gallery-dl in metadata mode and return one dict per image."""
+) -> tuple[list[dict[str, Any]], str]:
+    """Run gallery-dl in metadata mode: one dict per image, plus its own log."""
+    with tempfile.NamedTemporaryFile(
+        "r", prefix="gallery-dl-", suffix=".log", delete=False
+    ) as handle:
+        log_path = Path(handle.name)
     command = [
         sys.executable,
         "-m",
         "gallery_dl",
         "-j",
+        "--no-download",
+        "--write-log",
+        str(log_path),
         "--range",
         f"{first}-{last}",
         "-o",
         f"extractor.*.sleep-request={delay}",
-        "-o",
-        "output.mode=null",
     ]
     if cookies is not None:
         command += ["--cookies", str(cookies)]
     command.append(url)
-    completed = subprocess.run(  # noqa: S603 - fixed argv, local engine
-        command, capture_output=True, text=True, timeout=ENGINE_TIMEOUT, check=False
-    )
-    rows: list[dict[str, Any]] = []
-    for line in completed.stdout.splitlines():
-        line = line.strip()
-        if not line.startswith("{"):
-            continue
+    try:
+        completed = subprocess.run(  # noqa: S603 - fixed argv, local engine
+            command, capture_output=True, text=True, timeout=ENGINE_TIMEOUT, check=False
+        )
+        log_text = ""
         try:
-            payload = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(payload, dict) and payload.get("url"):
-            rows.append(payload)
-    if not rows and completed.returncode != 0:
-        detail = (completed.stderr or "").strip().splitlines()
-        raise RuntimeError(detail[-1] if detail else "gallery-dl failed")
-    return rows
+            log_text = log_path.read_text(errors="ignore")
+        except OSError:
+            pass
+    finally:
+        log_path.unlink(missing_ok=True)
+    rows: list[dict[str, Any]] = []
+    for payload in _iter_json_stream(completed.stdout or ""):
+        rows.extend(_flatten_media(payload))
+    detail = "\n".join(
+        part for part in (completed.stderr or "", log_text) if part
+    ).strip()
+    if not rows and completed.returncode != 0 and not detail:
+        raise RuntimeError("gallery-dl failed")
+    return rows, detail
 
 
 # --------------------------------------------------------------------------- #
@@ -249,7 +296,7 @@ def _walk_gallery_dl(
             ),
         )
     try:
-        rows = _gallery_dl_items(
+        rows, detail = _gallery_dl_items(
             url, first=offset + 1, last=offset + limit, cookies=cookies
         )
     except (RuntimeError, subprocess.TimeoutExpired, FileNotFoundError) as exc:
@@ -261,6 +308,32 @@ def _walk_gallery_dl(
             needs_session=True,
             error=f"Could not walk the feed with your session: {exc}",
             note="The feed walk failed; the page scan still ran.",
+        )
+    if not rows:
+        lowered = detail.lower()
+        if any(hint in lowered for hint in LOGIN_HINTS):
+            return WalkResult(
+                platform=platform_key,
+                engine="gallery-dl",
+                url=url,
+                offset=offset,
+                needs_session=True,
+                note=(
+                    f"Your saved {platforms.PLATFORMS[platform_key].name} session "
+                    "is not signed in (or has expired). Sign in again in the "
+                    "Session tab to walk the whole feed."
+                ),
+            )
+        return WalkResult(
+            platform=platform_key,
+            engine="gallery-dl",
+            url=url,
+            offset=offset,
+            needs_session=True,
+            note=(
+                f"{platforms.PLATFORMS[platform_key].name} returned no posts for "
+                "this address — check the link, or sign in with your own session."
+            ),
         )
     items = [
         WalkItem(

@@ -331,3 +331,68 @@ def test_deleting_a_finding_removes_its_reference_copy(client, face_a, tmp_path)
 
     assert client.delete(f"/api/matches/{finding['id']}").status_code == 200
     assert not copied.exists()
+
+
+def test_session_cookies_can_be_written_for_the_feed_walkers(tmp_path):
+    import browser
+
+    path = tmp_path / "cookies.txt"
+    browser.write_netscape_cookies(
+        [
+            {
+                "name": "sessionid",
+                "value": "abc123",
+                "domain": ".instagram.com",
+                "path": "/",
+                "secure": True,
+                "httpOnly": True,
+                "expires": 1900000000,
+            }
+        ],
+        path,
+    )
+
+    written = path.read_text()
+    assert written.startswith("# Netscape HTTP Cookie File")
+    assert "#HttpOnly_.instagram.com" in written
+    parsed = browser.parse_netscape_cookies(written)
+    assert parsed[0]["name"] == "sessionid"
+    assert parsed[0]["value"] == "abc123"
+    assert parsed[0]["httpOnly"] is True
+    assert parsed[0]["expires"] == 1900000000
+
+
+class _FakeContext:
+    def __init__(self, cookies):
+        self._cookies = cookies
+
+    def cookies(self):
+        return self._cookies
+
+
+def test_exporting_the_live_session_writes_a_local_cookie_file():
+    import browser
+
+    exported = browser.export_context_cookies(
+        _FakeContext(
+            [
+                {
+                    "name": "sessionid",
+                    "value": "xyz",
+                    "domain": ".instagram.com",
+                    "path": "/",
+                    "secure": True,
+                    "httpOnly": True,
+                }
+            ]
+        )
+    )
+    assert exported is not None and exported.exists()
+    assert exported.name == "cookies.txt"
+    assert "sessionid" in exported.read_text()
+
+
+def test_exporting_an_empty_session_writes_nothing():
+    import browser
+
+    assert browser.export_context_cookies(_FakeContext([])) is None

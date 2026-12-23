@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import deepwalk
 import pytest
 
@@ -104,3 +106,82 @@ def test_live_tiktok_profile_walks_its_cover_images():
     assert result.count >= 10, result.summary()
     assert all("tiktok" in item.image_url for item in result.items)
     assert all("/video/" in item.post_url for item in result.items)
+
+
+def test_json_stream_reads_arrays_objects_and_queue_entries():
+    text = """[
+  [
+    2,
+    {
+      "category": "safebooru",
+      "file_url": "https://cdn/one.jpg",
+      "id": "1"
+    },
+    {
+      "category": "safebooru",
+      "url": "https://cdn/two.jpg"
+    }
+  ]
+]
+{"category": "instagram", "url": "https://cdn/three.jpg", "username": "someone"}
+not json at all
+"""
+    payloads = list(deepwalk._iter_json_stream(text))
+    rows = [row for payload in payloads for row in deepwalk._flatten_media(payload)]
+    assert [row["url"] for row in rows] == [
+        "https://cdn/one.jpg",
+        "https://cdn/two.jpg",
+        "https://cdn/three.jpg",
+    ]
+    assert rows[0]["category"] == "safebooru", "the rest of the row is kept"
+
+
+def test_flatten_media_ignores_queue_metadata_without_an_image():
+    queue = [7, "https://www.instagram.com/someone/posts/", {"category": "instagram"}]
+    assert list(deepwalk._flatten_media(queue)) == []
+
+
+def test_unsigned_session_is_reported_as_such_not_as_an_empty_feed(monkeypatch):
+    monkeypatch.setattr(
+        deepwalk,
+        "_gallery_dl_items",
+        lambda *a, **k: ([], "[instagram][warning] Login required to view this"),
+    )
+    result = deepwalk._walk_gallery_dl(
+        "https://www.instagram.com/someone/",
+        "instagram",
+        limit=10,
+        offset=0,
+        cookies=Path("/tmp/whatever-cookies.txt"),
+    )
+
+    assert result.needs_session
+    assert result.count == 0
+    assert "Sign in again" in result.summary()
+
+
+def test_feed_without_posts_says_to_check_the_link(monkeypatch):
+    monkeypatch.setattr(deepwalk, "_gallery_dl_items", lambda *a, **k: ([], ""))
+    result = deepwalk._walk_gallery_dl(
+        "https://www.instagram.com/someone/",
+        "instagram",
+        limit=10,
+        offset=0,
+        cookies=Path("/tmp/whatever-cookies.txt"),
+    )
+
+    assert result.needs_session
+    assert "check the link" in result.summary()
+
+
+@pytest.mark.live
+def test_live_gallery_dl_engine_returns_images():
+    rows, _detail = deepwalk._gallery_dl_items(
+        "https://safebooru.org/index.php?page=post&s=list&tags=cat",
+        first=1,
+        last=5,
+        cookies=None,
+        delay=0.2,
+    )
+    assert len(rows) >= 3, "the image-first engine must parse real output"
+    assert all(str(row["url"]).startswith("http") for row in rows)

@@ -73,9 +73,10 @@ def parse_netscape_cookies(text: str) -> list[dict[str, Any]]:
     cookies: list[dict[str, Any]] = []
     for line in text.splitlines():
         line = line.strip()
-        if not line or (line.startswith("#") and not line.startswith("#HttpOnly_")):
+        http_only = line.startswith("#HttpOnly_")
+        if not line or (line.startswith("#") and not http_only):
             continue
-        if line.startswith("#HttpOnly_"):
+        if http_only:
             line = line[len("#HttpOnly_") :]
         parts = line.split("\t")
         if len(parts) < 7:
@@ -91,12 +92,69 @@ def parse_netscape_cookies(text: str) -> list[dict[str, Any]]:
             "domain": domain,
             "path": path or "/",
             "secure": secure.upper() == "TRUE",
-            "httpOnly": line.startswith("#HttpOnly_"),
+            "httpOnly": http_only,
         }
         if expires > 0:
             cookie["expires"] = expires
         cookies.append(cookie)
     return cookies
+
+
+def write_netscape_cookies(cookies: list[dict[str, Any]], path: Path) -> Path:
+    """Save session cookies in the format the feed walkers understand."""
+    lines = [
+        "# Netscape HTTP Cookie File",
+        "# Written by KidGuard Local so local tools can reuse your own session.",
+        "",
+    ]
+    for cookie in cookies:
+        domain = str(cookie.get("domain") or "")
+        if not domain:
+            continue
+        expires = cookie.get("expires")
+        try:
+            expiry = int(float(expires)) if expires and float(expires) > 0 else 0
+        except (TypeError, ValueError):
+            expiry = 0
+        lines.append(
+            "\t".join(
+                [
+                    f"#HttpOnly_{domain}" if cookie.get("httpOnly") else domain,
+                    "TRUE" if domain.startswith(".") else "FALSE",
+                    str(cookie.get("path") or "/"),
+                    "TRUE" if cookie.get("secure") else "FALSE",
+                    str(expiry),
+                    str(cookie.get("name") or ""),
+                    str(cookie.get("value") or ""),
+                ]
+            )
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n")
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+    return path
+
+
+def export_context_cookies(context: Any) -> Path | None:
+    """Copy the live browser session's cookies to ``data/session/cookies.txt``.
+
+    The file is used only by the local feed walkers (yt-dlp, gallery-dl) and
+    never leaves this machine.
+    """
+    try:
+        cookies = context.cookies()
+    except Exception:  # pragma: no cover - closed context
+        return None
+    if not cookies:
+        return None
+    try:
+        return write_netscape_cookies(cookies, paths.session_dir() / "cookies.txt")
+    except OSError as exc:  # pragma: no cover - disk trouble
+        logger.warning("Could not save session cookies: %s", exc)
+        return None
 
 
 def _import_cookies(context: Any, settings: dict[str, Any]) -> int:

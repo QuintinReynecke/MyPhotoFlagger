@@ -342,6 +342,8 @@ class Scanner:
         cursor = database.get_cursor(url)
         position = 0 if cursor.get("exhausted") else int(cursor.get("position") or 0)
         cookies = browser_module.cookies_file(self.settings)
+        if cookies is None and self.settings.get("use_own_session"):
+            cookies = browser_module.export_context_cookies(context)
         self.log(
             "info",
             f"{label}: walking the public feed from post {position + 1} "
