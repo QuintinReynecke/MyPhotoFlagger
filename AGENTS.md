@@ -11,6 +11,8 @@ React/Vite/Tailwind dashboard. Nothing may leave the machine: no cloud APIs, no 
   optional DINOv2 visual vectors, and the match decision rules.
 - `backend/models.py` — optional accuracy packs (registry, HTTPS + SHA-256 download, install/remove,
   runtime face-model switch, lazy DINOv2 session).
+- `backend/discovery.py` — **Find online**: engine registry (`lens`, `yandex`, `expand`), consent
+  gate, sitemap/link expansion, and `DiscoveryManager` (one background job: discover → scan).
 - `backend/scanner.py` — Playwright scan loop: scroll, collect `<img>`, download, match, evidence.
 - `backend/platforms.py` — per-platform scan plans + HTML/JSON image extraction (Facebook,
   Instagram, TikTok, X, Reddit, Pinterest, YouTube, generic web), login-wall signals, account hints.
@@ -42,12 +44,40 @@ cd frontend && npm install && npm run build   # npm run dev proxies /api -> :800
 .venv/bin/ruff check backend && .venv/bin/ruff format backend
 ```
 
+## Find online (automatic discovery)
+
+Flow: `POST /api/discover` → `DiscoveryManager` (thread) → engines propose pages →
+`Scanner.run(entries)` verifies with the local matcher → findings carry `discovered_via`.
+
+- **Engines are a registry, not code paths.** `ENGINES` in `discovery.py` holds `key`, `label`,
+  `uploads_photo`, `harvest(page, image)` and `ready(settings)`. Adding an engine means adding one
+  entry plus a `harvest` function; `DiscoveryEngine` is what the UI enumerates.
+- **Consent is the product decision.** Reverse image search cannot work without handing the photo
+  to the provider, so `lens`/`yandex` are unusable while
+  `settings["allow_photo_upload_for_search"]` is false (default). The UI *locks* those engines and
+  prunes them from the selection when the switch goes off — keep that behaviour; do not silently
+  fall back to uploading anyway. `expand` never uploads and must stay consent-free.
+- **Provider output is hostile.** `_route_filter` aborts media/font/document requests while
+  harvesting result pages (results are in the HTML); redirect wrappers are unwrapped
+  (`_unwrap`), chrome and asset URLs are dropped, everything is normalised through
+  `database.normalize_media_url`, then capped by `discovery_max_candidates`.
+- **Caps:** `discovery_max_pages` (default 40, max 200) bounds the scan; site expansion also caps
+  sitemap children and same-host links. Rate limiting and the Playwright launch are still owned by
+  `browser.py`/`Scanner` — never add a second browser.
+- **Honest status.** `snapshot()` exposes `stage`, per-engine `status`
+  (`ok`/`empty`/`blocked`/`skipped`/`error`), `pages_done/pages_total` (from `Scanner.pages_visited`,
+  set in `_worker` after the scanner releases it), `matches_found` (new only) and `duplicates`
+  ("already in your list"). Keep the numbers derived from the scanner outcome so they add up.
+- Tests (`tests/test_discovery.py`) cover sitemap expansion, the consent gate, bulk review/export
+  and one full job through the real manager + Chromium against a local fixture site.
+
 ## Conventions and gotchas
 
 - **Never add network calls beyond the scanned page.** The only other outbound requests are the
   opt-in accuracy packs (`models.install`: one HTTPS GET with a pinned SHA-256, stored in
-  `data/models/`) and InsightFace fetching `~/.insightface/models` on first use. Both happen once
-  and only when the parent clicks install.
+  `data/models/`), InsightFace fetching `~/.insightface/models` on first use, and the reverse-image
+  engines behind `allow_photo_upload_for_search` (off by default). All three need an explicit
+  action by the parent; none may run on their own. Matching itself stays local, always.
 - **Match dedupe** is keyed on `(vault_photo_id, page_url)` plus a query-stripped image URL
   (`database.normalize_media_url`) because CDN tokens rotate — otherwise every re-scan of a TikTok
   or Facebook post duplicates the finding. Dismissed findings are skipped by `is_dismissed`.
@@ -60,7 +90,9 @@ cd frontend && npm install && npm run build   # npm run dev proxies /api -> :800
 - **`entry["platform"]` overrides detection** for a watchlist row (used by tests to point an
   adapter at a local fixture server).
 - **Evidence lifecycle:** `pending/` → `verified/match_<id>/` on verification; deleting a match
-  removes its evidence folder. Bundle export (`?kind=bundle`) must stay gated on `status == "verified"` (409 otherwise).
+  removes its evidence folder. Bundle export (`?kind=bundle`) must stay gated on `status == "verified"` (409 otherwise). Bulk review reuses `_review_match` (main.py) so single and bulk paths
+  cannot drift; bulk export (`POST /api/matches/bulk/export`) zips one `finding-<id>/` folder per
+  verified id and 409s when none are verified.
 - **Scan status is in memory.** After a restart `ScanManager.snapshot()` falls back to the last row
   in `scans` so the UI is not lying with "no scan has run yet".
 - Matching rules live in `vision_engine.match_analysis` (pHash Hamming ≤ threshold, cosine ≥

@@ -2,9 +2,10 @@
 
 **A free, open-source, local-only watchtower for your child's photos.**
 
-KidGuard Local checks public web pages and social profiles you choose, compares every photo it
-finds against your own reference photos, and gives you a clear, verifiable evidence log of what
-matched and why — so *you* can decide whether it is a leak.
+Give it one photo and it asks the image search engines where else that photo appears, opens every
+source they return, compares each image against your own reference photos, and gives you a clear,
+verifiable evidence log of what matched and why — so *you* can decide whether it is a leak. You can
+still add specific public pages yourself when you want a particular gallery watched.
 
 It runs entirely on your own computer. There is no account, no cloud, no paid API, and no upload
 of your child's photos. Ever.
@@ -36,6 +37,7 @@ of your child's photos. Ever.
 | Does | Does not |
 | --- | --- |
 | Store approved photos of your child in a local vault | Send your photos to any server, ever |
+| Search for copies of a photo across the public web, starting from that photo alone | See behind a login, a closed group, or a profile that blocks anonymous visitors |
 | Open public URLs (and each platform's public plugin/embed) in a hidden local browser and collect images | Log into private accounts for you without your say-so |
 | Match images by perceptual hash (exact, resized, re-compressed, lightly cropped copies) | Guarantee that a match is a leak |
 | Match faces locally with InsightFace (512-d embeddings, CPU) to catch *unseen* photos of the same child | Recognise a child who is not in your vault |
@@ -52,9 +54,11 @@ you remain the decision maker.
   `./data/` on this machine. The `data/` folder is git-ignored.
 - The backend binds to `127.0.0.1` only: nothing on your network, let alone the internet, can open
   the app.
-- The only outbound network requests are (a) the public pages you asked it to scan, and (b) a
-  one-time download of the InsightFace `buffalo_s` model (~280 MB) into `~/.insightface/models`
-  on first face use. After that, face matching works offline.
+- The only outbound network requests are (a) the public pages you asked it to scan, (b) the search
+  engines in **Find online** — and those only after you switch "Send the chosen photo to the search
+  engines" on, because reverse image search cannot work any other way — and (c) a one-time download
+  of the InsightFace `buffalo_s` model (~280 MB) into `~/.insightface/models` on first face use.
+  After that, face matching works offline.
 - Imported photos have their EXIF/GPS metadata stripped on import.
 - No analytics, no telemetry, no crash reporting.
 
@@ -92,23 +96,57 @@ roughly 1.5 GB of disk space; every later start takes a couple of seconds.
 
 `start.sh` opens <http://127.0.0.1:8000> for you. If not, open it manually.
 
-**Step 4 — add a photo and run the first scan**
+**Step 4 — add a photo and let it look**
 
 1. **Photo vault** → *Add photos* (or drag a folder's worth of photos in).
-2. **Watchlist** → add a public page URL with a label you recognise.
-3. **Scan** → press **Run Scan Now**.
+2. **Find online** → pick the photo, leave **Site expansion** ticked, press **Search now**. This
+   needs no consent and no watchlist: give it a site to expand if you have one.
+3. Want the big indexes too? Read the consent box, turn it on, then tick **Google Lens** /
+   **Yandex Images** and search again. The photo goes to that provider; matching still happens at
+   home.
 4. **Matches** → review each finding side by side and mark it.
+
+Prefer to name the pages yourself? **Watchlist** → add a public URL with a label you recognise,
+then **Scan** → **Run Scan Now**. Both routes land in the same evidence table.
 
 Not sure the engines work on your machine? Press **Run engine self-test** in the Scan tab first.
 It exercises the real pHash and facial engines on generated images — nothing leaves the machine.
 
 ## 4. Using the app
 
+**Find online (start here)** — the flow the app is built around:
+
+```
+Upload a photo  →  Getting sources  →  Scanning sources  →  Flagged sources
+```
+
+1. Pick one or more vault photos (or leave it on *all* — photos are only ever used for the engines
+   you switch on).
+2. Choose where to look. Three engines ship today:
+
+   | Engine | Uploads the photo? | What it reaches |
+   | --- | --- | --- |
+   | **Google Lens** | Yes, to Google | Google's image index: blog posts, news, public social posts, cached copies |
+   | **Yandex Images** | Yes, to Yandex | A different index that often still holds re-posts Lens has dropped |
+   | **Site expansion** | No — nothing leaves the computer | More public galleries on a site you already watch, found through its `sitemap.xml` and its own links |
+
+3. The two upload engines stay locked until you turn on **Send the chosen photo to the search
+   engines**. That switch is the honest trade-off: an image index can only answer if it has the
+   photo. With it off, only site expansion runs, and the app says so.
+4. The job then runs as one background task with three visible stages — *finding sources*,
+   *checking sources*, *done* — and every proposed page is opened and judged by the local matcher.
+   Engine results, logins walls, captchas and empty answers are all reported in the activity log.
+5. Findings land in **Matches** with a "found by …" badge, so you always know which engine proposed
+   the page. A photo you already have on file is counted as "already in your list" rather than
+   duplicated.
+
 **Photo vault (Step 1)** — reference photos of your child. Each photo stores a 64-bit pHash and,
 when a face is detected, 512-d facial embeddings. A card shows how many faces were indexed.
-The magnifier button opens the reverse-image-search helper: it opens Google Lens / Yandex /
-Bing / TinEye / DuckDuckGo in your browser and you drag the photo in yourself — KidGuard never
-uploads anything. The trash button removes the photo and any findings that depended on it.
+The magnifier button opens the manual reverse-image-search helper: it opens Google Lens / Yandex /
+Bing / TinEye / DuckDuckGo in *your* browser and you drag the photo in yourself — KidGuard never
+uploads anything on that path. Use it when you want to look with your own accounts; use **Find
+online** when you want KidGuard to do the searching and collect the evidence. The trash button
+removes the photo and any findings that depended on it.
 
 **Watchlist (Step 2)** — public pages to check: a daycare gallery, a sports club page, a public
 profile, a blog. Pasted links are recognised as Facebook / Instagram / TikTok / X / Reddit /
@@ -151,6 +189,10 @@ Three review states:
 
 Use **Report** to read/copy the plain-text report, **Screenshot proof** for the captured page,
 and **Export evidence bundle (.zip)** once a finding is verified.
+
+Tick the checkbox on one or more rows (or **Select all shown**) to review in bulk: **Verified
+leak**, **False positive**, **Back to pending**, or **Export bundles (.zip)**, which downloads a
+single zip with one `finding-<id>/` folder per verified finding.
 
 ## 5. Social media and other sources
 
@@ -315,6 +357,9 @@ Stored in the local database and edited in the Scan tab:
 | `scroll_steps` | `8` | Controlled scrolls to trigger lazy-loaded images. |
 | `page_delay_min` / `page_delay_max` | `1.0` / `2.0` | Polite random delay between pages (seconds). |
 | `use_own_session` | `false` | Reuse your local browser session / linked cookies when scanning. |
+| `allow_photo_upload_for_search` | `false` | Let **Find online** send the chosen photo to Google Lens / Yandex. Off = no upload, site expansion only. |
+| `discovery_max_pages` | `40` | Most sources one search may open (1–200). |
+| `discovery_max_candidates` | `400` | Most URLs one engine may return (20–2000), before de-duplication and the page cap. |
 
 Environment variables (optional):
 
@@ -371,10 +416,16 @@ about 40 seconds and need `playwright install chromium` to have been run once.
 | `POST` | `/api/scans/stop` | Request a graceful stop. |
 | `GET` | `/api/scans/status` | Live progress, counters and log. |
 | `GET` | `/api/scans` | Scan history. |
+| `GET` | `/api/discovery/engines` | Available search engines, their consent state and whether each is ready. |
+| `POST` | `/api/discover` | Start an automatic search (`photo_ids`, `engines`, `seed_urls`) — 409 with a reason when consent or a vault photo is missing. |
+| `GET` | `/api/discover/status` | Live stage, per-engine results and log for the automatic search. |
+| `POST` | `/api/discover/stop` | Stop after the current page. |
 | `GET` | `/api/matches?status=…` | Findings (`all`, `pending`, `verified`, `false_positive`). |
 | `GET` / `PATCH` / `DELETE` | `/api/matches/{id}` | Read, review (`{"status": …}`) or delete a finding. |
 | `GET` | `/api/matches/{id}/evidence?kind=reference\|matched\|screenshot\|bundle` | Evidence files; `bundle` requires `verified` (409 otherwise). |
 | `GET` | `/api/matches/{id}/report` | Plain-text report + metadata JSON. |
+| `POST` | `/api/matches/bulk` | `{"ids": [...], "status": …}` → one verdict for many findings. |
+| `POST` | `/api/matches/bulk/export` | `{"ids": [...]}` → one zip with a `finding-<id>/` folder per verified finding (409 if none are verified). |
 | `POST` | `/api/test-pipeline` | Run the in-app engine self-test. |
 | `GET` | `/api/models` | Optional accuracy packs, install state and current lead threshold. |
 | `POST` | `/api/models/{key}/install` | Download + checksum-verify a pack, then re-index the vault. |
@@ -396,6 +447,7 @@ kidguard-local/
 │   ├── main.py             # FastAPI app, endpoints, scan manager, SPA serving
 │   ├── database.py         # SQLite schema + CRUD
 │   ├── vision_engine.py    # pHash, InsightFace embeddings, matching rules
+│   ├── discovery.py        # Find online: reverse-image + expansion engines, background job
 │   ├── scanner.py          # Playwright scanner, image fetch, evidence capture
 │   ├── platforms.py        # Per-platform scan plans (Facebook/Instagram/TikTok/…)
 │   ├── browser.py          # Browser launch, session handling, network filters
@@ -410,8 +462,8 @@ kidguard-local/
 │   └── src/
 │       ├── App.jsx
 │       ├── api.js
-│       └── components/     # VaultManager, WatchlistManager, ScanRunner, AccessPanel,
-│                           # MatchReviewTable, ui
+│       └── components/     # VaultManager, DiscoverPanel, WatchlistManager, ScanRunner,
+│                           # AccessPanel, MatchReviewTable, ui
 ├── data/                   # git-ignored: vault, evidence, database, browser_profile
 ├── start.sh / start.bat    # one-command launchers
 └── README.md
@@ -443,6 +495,17 @@ Logs from `start.sh` are printed in the terminal; the backend also logs to it (`
 - **Public pages only.** KidGuard visits pages as an anonymous visitor. Do not use it to access
   private data, and respect the terms of service of the sites you scan. Keep the scan delays
   polite; aggressive scanning can get your IP blocked.
+- **"Everything on the internet" is a promise nobody can keep.** Reverse image search only sees
+  what a provider has crawled and still holds in its index. That covers a lot of the open web, but
+  it cannot see a closed Facebook group, a private Instagram account, a Discord server, a WhatsApp
+  group, a page behind a login, or a photo that was never public. KidGuard says which engine
+  proposed a page and reports empty or blocked answers instead of pretending the web is clean.
+  Hidden places need a different approach (a watchlist entry, your own session, or a human report);
+  no local tool can enumerate them.
+- **Search engines rate-limit, captcha and change markup.** A blocked engine is reported as
+  *Blocked by the provider* in the activity log. Wait, retry later, or run that engine from the
+  manual helper. Engines are described by a small registry in `backend/discovery.py`; if a provider
+  changes its result markup, harvesting degrades to "fewer sources", never to a false finding.
 - **Social platforms change their walls.** Facebook, Instagram and TikTok decide what a logged-out
   visitor sees, and they change that without notice. KidGuard tries the public plugin/embed views
   first and reports honestly when a wall hid content; a scan that finds nothing there is not proof
