@@ -603,9 +603,10 @@ PLATFORMS: dict[str, Platform] = {
         name="Facebook",
         hosts=("facebook.com", "fb.com", "fb.watch"),
         coverage=(
-            "Public Pages and public posts are read through Facebook's own public "
-            "page/post plugin, which needs no login. Private groups and friends-only "
-            "timelines cannot be read — use your own browser session for those."
+            "Public Pages and posts are read through Facebook's own public page/post "
+            "plugin (no login) and, when your own session is on, the whole photo feed "
+            "is walked album by album. Private groups and friends-only timelines stay "
+            "unreadable without that session."
         ),
         login_hint="Facebook usually requires a login for full feeds.",
         plan=_facebook_plan,
@@ -617,8 +618,9 @@ PLATFORMS: dict[str, Platform] = {
         name="Instagram",
         hosts=("instagram.com", "instagr.am"),
         coverage=(
-            "Instagram serves almost nothing to anonymous visitors. KidGuard tries the "
-            "public embed view, then your own logged-in session if you enabled it."
+            "Instagram serves almost nothing to anonymous visitors: the public embed "
+            "shows a stub grid. With your own session on, the whole profile feed is "
+            "walked post by post, so the count is the profile, not one screen."
         ),
         login_hint="Instagram requires a logged-in session for profile grids.",
         plan=_instagram_plan,
@@ -630,8 +632,9 @@ PLATFORMS: dict[str, Platform] = {
         name="TikTok",
         hosts=("tiktok.com",),
         coverage=(
-            "TikTok profile grids are public: KidGuard reads the video cover images that "
-            "the page itself loads, including covers of videos not yet scrolled into view."
+            "TikTok profile grids are public: the whole profile feed is walked, so every "
+            "video cover is checked with its post URL — not just the videos that fit on "
+            "the first screen."
         ),
         login_hint="",
         plan=_tiktok_plan,
@@ -658,8 +661,9 @@ PLATFORMS: dict[str, Platform] = {
         name="Reddit",
         hosts=("reddit.com", "redd.it"),
         coverage=(
-            "Public subreddit and user listings are readable through Reddit's public JSON "
-            "views; galleries and previews are matched from there."
+            "Public subreddit and user listings are paginated through Reddit's public JSON "
+            "views, so a scan reads far past the first page; galleries and previews are "
+            "matched from there."
         ),
         login_hint="",
         plan=_reddit_plan,
@@ -669,7 +673,10 @@ PLATFORMS: dict[str, Platform] = {
         key="pinterest",
         name="Pinterest",
         hosts=("pinterest.com", "pin.it"),
-        coverage="Public boards and pins render without login; pin images are matched directly.",
+        coverage=(
+            "Public boards are walked pin by pin (300 per scan by default, continuing "
+            "where the last scan stopped), and full-size originals are matched directly."
+        ),
         login_hint="",
         plan=_generic_plan,
         html_extractor="pinterest",
