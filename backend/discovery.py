@@ -578,6 +578,10 @@ class DiscoveryManager:
             status["login_walls"] = outcome.login_walls
             status["current_label"] = scanner.current_label
             status["current_url"] = scanner.current_url
+        # Read live: the UI unlocks the upload engines the moment consent is granted.
+        status["allow_photo_upload_for_search"] = bool(
+            database.get_settings().get("allow_photo_upload_for_search", False)
+        )
         return status
 
     # -- lifecycle ----------------------------------------------------- #

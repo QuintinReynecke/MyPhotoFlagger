@@ -106,6 +106,20 @@ export default function DiscoverPanel({ onNavigate, onMatchFound }) {
   const running = status?.state === "running";
   const consent = Boolean(status?.allow_photo_upload_for_search);
 
+  // Granting consent is an intent to search the indexes, so switch them on with it.
+  const consentBefore = useRef(consent);
+  useEffect(() => {
+    if (consent && !consentBefore.current) {
+      setChosenEngines((current) => [
+        ...current,
+        ...engines
+          .filter((engine) => engine.uploads_photo && engine.ready && !current.includes(engine.key))
+          .map((engine) => engine.key),
+      ]);
+    }
+    consentBefore.current = consent;
+  }, [consent, engines]);
+
   // Only engines the parent is actually allowed to run stay selected.
   useEffect(() => {
     const ready = (engine) => !engine.uploads_photo || consent;
@@ -321,9 +335,9 @@ export default function DiscoverPanel({ onNavigate, onMatchFound }) {
                 label="Send the chosen photo to the search engines"
               />
               <p className="mt-1 text-xs text-ink-soft">
-                Reverse image search is the only way to reach a provider's index, and it needs the photo itself.
-                With this off, KidGuard only expands sites you already watch and never uploads anything. Turn it off
-                again at any time — the setting lives in this app's local database.
+                {consent
+                  ? "On: the photo you pick is sent to the search engine you switch on, because that index can only answer if it has the photo. Comparing the results still happens on this computer. Turn it off at any time."
+                  : "Reverse image search is the only way to reach a provider's index, and it needs the photo itself. With this off, KidGuard only expands sites you already watch and never uploads anything. Turn it off again at any time — the setting lives in this app's local database."}
               </p>
             </div>
 

@@ -365,3 +365,14 @@ def test_full_job_reports_honest_counters(gallery_site, face_a):
     assert len(matches) == 1
     assert matches[0]["discovered_via"] == "expand"
     assert matches[0]["scan_id"] == status["scan_id"]
+
+
+def test_status_reports_live_consent():
+    """The UI gates the upload engines on this flag, so it must not go stale."""
+    manager = discovery.DiscoveryManager()
+    assert manager.snapshot()["allow_photo_upload_for_search"] is False
+    database.update_settings({"allow_photo_upload_for_search": True})
+    try:
+        assert manager.snapshot()["allow_photo_upload_for_search"] is True
+    finally:
+        database.update_settings({"allow_photo_upload_for_search": False})
