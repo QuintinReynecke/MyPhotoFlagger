@@ -354,9 +354,13 @@ Flow: `POST /api/scan/all` → `DiscoveryManager` (thread) → discovery propose
 - **Refuse private hosts.** `planner._is_public_url()` drops `localhost`, `127.x`, `10.x`, `192.168.x`,
   `172.16-31.x`, `169.254.x` and `file://`, so a confused model cannot aim a scan at the user's own
   network. Keep that check on any new source that names URLs.
-- **The advisor must never be required.** `advisor_enabled` defaults to false, an unreachable model
-  logs a warning and the scan continues, and the deterministic targets (saved sites, roster, keyword
-  search) are always part of the plan. `plan.status` is `off | ok | empty | error` and the scan
-  reports which.
+- **On out of the box, never required.** `advisor_enabled` defaults to true against
+  `http://127.0.0.1:11434`, and `advisor_model` empty means "use whichever model is installed"
+  (`planner.discover_model()` reads `/api/tags`, or `/models` for a `/v1` endpoint). A missing model
+  is `status="off"` with a plain note — no warning, no engine row, no setup demanded of the parent —
+  and the deterministic targets (saved sites, roster, keyword search) always remain in the plan.
+- **Nothing that is local should need switching on.** `use_visual_leads` and `notarize_bundles`
+  default to true and `ensure_accuracy_pack()` fetches the visual pack in the background on first
+  start. The one thing that stays opt-in is anything that would send a photo off the machine.
 - **Labels come from the source.** `EngineRun.labels` lets a source name its own pages
   ("Hilltop Primary gallery"); `entry_label()` prefers it over "Engine · host".

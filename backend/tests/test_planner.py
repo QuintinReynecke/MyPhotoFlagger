@@ -21,23 +21,33 @@ REPLY = {
 class _Model:
     """A stand-in for a local model: answers one POST with a canned body."""
 
-    def __init__(self, body, status=200):
+    def __init__(self, body, status=200, tags=None):
         self.body = body
         self.status = status
+        self.tags = (
+            tags if tags is not None else {"models": [{"name": "llama3.1:latest"}]}
+        )
         self.requests: list[dict] = []
         model = self
 
         class Handler(BaseHTTPRequestHandler):
-            def do_POST(self):
-                length = int(self.headers.get("Content-Length") or 0)
-                raw = self.rfile.read(length).decode() if length else "{}"
-                model.requests.append({"path": self.path, "body": json.loads(raw)})
-                payload = json.dumps(model.body).encode()
+            def _answer(self, body):
+                payload = json.dumps(body).encode()
                 self.send_response(model.status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length).decode() if length else "{}"
+                model.requests.append({"path": self.path, "body": json.loads(raw)})
+                self._answer(model.body)
+
+            def do_GET(self):
+                model.requests.append({"path": self.path, "body": None})
+                self._answer(model.tags)
 
             def log_message(self, *_args):
                 pass
@@ -64,6 +74,11 @@ def _settings(url: str, **extra):
         "advisor_timeout_seconds": 10,
         **extra,
     }
+
+
+def _auto_settings(url: str, **extra):
+    """No model name typed: the scan has to find whatever is installed."""
+    return _settings(url, advisor_model="", **extra)
 
 
 def test_no_advisor_configured_means_no_request_and_a_plain_note(monkeypatch):
@@ -137,23 +152,43 @@ def test_garbage_reply_is_reported_not_crashed():
     assert "no list" in plan.note.lower()
 
 
-def test_an_unreachable_model_is_reported_not_raised():
+def test_a_missing_model_is_a_quiet_skip_not_a_failure():
+    """Out of the box there may be no model installed; a scan must still run."""
     plan = planner.plan_for("Hilltop Primary", _settings("http://127.0.0.1:1"))
-    assert plan.status == "error"
-    assert "could not be reached" in plan.note
+    assert plan.status == "off"
+    assert "saved sites" in plan.note
 
 
-def test_a_model_without_a_name_is_refused_before_the_request():
-    plan = planner.plan_for(
-        "Hilltop Primary",
-        {
-            "advisor_enabled": True,
-            "advisor_url": "http://127.0.0.1:11434",
-            "advisor_model": "",
-        },
-    )
-    assert plan.status == "error"
-    assert "model name" in plan.note
+def test_the_installed_model_is_used_without_typing_a_name():
+    with _Model({"message": {"content": json.dumps(REPLY)}}) as model:
+        plan = planner.plan_for("Hilltop Primary", _auto_settings(model.url))
+
+    assert plan.status == "ok"
+    assert plan.model == "llama3.1:latest"
+    paths = [request["path"] for request in model.requests]
+    assert "/api/tags" in paths and "/api/chat" in paths
+    chat = next(r for r in model.requests if r["path"] == "/api/chat")
+    assert chat["body"]["model"] == "llama3.1:latest"
+
+
+def test_an_openai_compatible_model_list_is_understood():
+    tags = {"data": [{"id": "qwen2.5:7b"}, {"id": "other"}]}
+    with _Model(
+        {"choices": [{"message": {"content": json.dumps(REPLY)}}]}, tags=tags
+    ) as model:
+        plan = planner.plan_for("Hilltop Primary", _auto_settings(f"{model.url}/v1"))
+
+    assert plan.status == "ok" and plan.model == "qwen2.5:7b"
+
+
+def test_advisor_status_says_whether_a_model_is_answering():
+    with _Model({"message": {"content": json.dumps(REPLY)}}) as model:
+        state = planner.advisor_status(_auto_settings(model.url))
+    assert state["available"] is True
+    assert state["model"] == "llama3.1:latest"
+
+    quiet = planner.advisor_status(_auto_settings("http://127.0.0.1:1"))
+    assert quiet["available"] is False and quiet["model"] == ""
 
 
 def test_the_scan_targets_come_from_the_advisor_plus_the_saved_sites(monkeypatch):

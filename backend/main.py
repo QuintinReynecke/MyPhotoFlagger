@@ -21,6 +21,7 @@ import discovery as discovery_module
 import evidence
 import models
 import paths
+import planner
 import platforms
 import probe as probe_module
 import scan_all as scan_all_module
@@ -296,6 +297,28 @@ def backfill_vault_index() -> dict[str, int]:
     return {"hashes": added_hashes, "visual": added_vectors}
 
 
+def ensure_accuracy_pack() -> None:
+    """Fetch the optional visual pack once, so "on" means working, not "install me".
+
+    A parent who never opens the accuracy panel still gets the cropped-copy
+    detection, because the pack downloads itself on first start and is kept in
+    the data folder. Any failure is logged and ignored: the rest of the scan
+    works without it.
+    """
+    try:
+        settings = database.get_settings()
+        if not settings.get("use_visual_leads"):
+            return
+        state = models.status(models.VISUAL_PACK)
+        if state.get("installed"):
+            return
+        logger.info("Fetching the visual accuracy pack (about 24 MB, once)…")
+        models.install(models.VISUAL_PACK)
+        logger.info("Visual accuracy pack ready.")
+    except Exception as exc:  # a missing download must never stop the app
+        logger.warning("Visual accuracy pack not installed: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     database.init_db()
@@ -305,6 +328,9 @@ async def lifespan(_: FastAPI):
     ).start()
     threading.Thread(
         target=backfill_vault_index, name="kidguard-backfill", daemon=True
+    ).start()
+    threading.Thread(
+        target=ensure_accuracy_pack, name="kidguard-pack", daemon=True
     ).start()
     scheduler.start()
     logger.info("KidGuard Local ready — data folder: %s", paths.data_dir())
@@ -597,6 +623,12 @@ def put_settings(patch: SettingsPatch) -> dict[str, Any]:
         return database.update_settings(patch.model_dump(exclude_none=True))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/advisor")
+def get_advisor() -> dict[str, Any]:
+    """Whether a local model is answering, and which one — for the settings card."""
+    return planner.advisor_status(database.get_settings())
 
 
 @app.get("/api/stats")

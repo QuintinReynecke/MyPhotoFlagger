@@ -200,6 +200,63 @@ def _reply_text(body: dict[str, Any]) -> str:
     return ""
 
 
+def _get_json(url: str, timeout: float) -> Any:
+    import httpx
+
+    with httpx.Client(timeout=timeout) as client:
+        response = client.get(url)
+        response.raise_for_status()
+        return response.json()
+
+
+def discover_model(url: str, timeout: float = 5.0) -> str:
+    """Ask the local runtime which model it already has, so nobody types a name.
+
+    Ollama answers ``/api/tags`` with the models pulled on this machine; an
+    OpenAI-compatible server answers ``/models``. The first entry is used, which
+    is the one Ollama itself would pick. An empty string means no model is
+    installed — the scan then simply carries on without an advisor.
+    """
+    base = (url or "").strip().rstrip("/")
+    if not base:
+        return ""
+    try:
+        if "/v1" in base:
+            body = _get_json(f"{base}/models", timeout)
+            items = body.get("data") if isinstance(body, dict) else body
+            for item in items or []:
+                name = str((item or {}).get("id") or "").strip()
+                if name:
+                    return name
+            return ""
+        body = _get_json(f"{base}/api/tags", timeout)
+        models = body.get("models") if isinstance(body, dict) else None
+        for item in models or []:
+            name = str(
+                (item or {}).get("name") or (item or {}).get("model") or ""
+            ).strip()
+            if name:
+                return name
+    except Exception as exc:  # a missing runtime is the normal case, not an error
+        logger.info("no local model found at %s (%s)", base, type(exc).__name__)
+    return ""
+
+
+def advisor_status(settings: dict[str, Any] | None = None) -> dict[str, Any]:
+    """What the UI needs to say about the advisor without asking the model."""
+    config = advisor_config(settings)
+    model = config["model"] or discover_model(
+        config["url"], min(5.0, config["timeout"])
+    )
+    return {
+        "enabled": config["enabled"],
+        "url": config["url"],
+        "model": model,
+        "configured_model": config["model"],
+        "available": bool(config["enabled"] and model),
+    }
+
+
 def ask_advisor(
     keywords: str, settings: dict[str, Any], *, max_targets: int = 12
 ) -> Plan:
@@ -208,13 +265,20 @@ def ask_advisor(
     if not config["enabled"]:
         return Plan(
             status="off",
-            note="No advisor is set up, so the scan uses your saved sites and "
-            "the search for your words.",
+            note="The advisor is switched off, so the scan uses your saved sites "
+            "and the search for your words.",
         )
-    if not config["url"] or not config["model"]:
+    if not config["url"]:
         return Plan(
             status="error",
-            note="The advisor needs both an address and a model name in Settings.",
+            note="The advisor has no address to ask. Point it at a local model.",
+        )
+    model = config["model"] or discover_model(config["url"], config["timeout"])
+    if not model:
+        return Plan(
+            status="off",
+            note="No local model answered, so the scan uses your saved sites and "
+            "the search for your words.",
         )
     prompt = build_prompt(keywords, max_targets=max_targets)
     openai_style = "/v1" in config["url"]
@@ -224,7 +288,7 @@ def ask_advisor(
         else f"{config['url']}/api/chat"
     )
     payload: dict[str, Any] = {
-        "model": config["model"],
+        "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "stream": False,
     }
@@ -235,12 +299,13 @@ def ask_advisor(
     except Exception as exc:
         logger.warning("advisor unreachable: %s", exc)
         return Plan(
-            status="error",
-            model=config["model"],
-            note=f"The advisor could not be reached ({type(exc).__name__}).",
+            status="off",
+            model=model,
+            note="No local model answered, so the scan uses your saved sites and "
+            "the search for your words.",
         )
     plan = parse_reply(_reply_text(body), max_targets=max_targets)
-    plan.model = config["model"]
+    plan.model = model
     return plan
 
 

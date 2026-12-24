@@ -203,7 +203,7 @@ CREATE INDEX IF NOT EXISTS idx_faces_vault ON face_embeddings(vault_photo_id);
 CREATE INDEX IF NOT EXISTS idx_dismissed_vault ON dismissed(vault_photo_id);
 """
 
-SETTINGS_VERSION = 3
+SETTINGS_VERSION = 4
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     # Cosine similarity on 512-d InsightFace embeddings required to flag a face.
@@ -228,7 +228,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "robots_policy": "user_initiated",
     # Anchor exported bundles in Bitcoin via OpenTimestamps. Only a file digest
     # leaves the machine, never a photo.
-    "notarize_bundles": False,
+    "notarize_bundles": True,
     # Which local face engine turns photos into vectors: InsightFace buffalo
     # (512-d, non-commercial weights) or OpenCV YuNet+SFace (128-d, MIT +
     # Apache-2.0). Vectors from the two are never compared with each other.
@@ -246,7 +246,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "high_review_threshold": 0.60,
     "margin_floor": 0.05,
     # Optional DINOv2 pack: surfaces heavy crops/rotations as leads to verify.
-    "use_visual_leads": False,
+    "use_visual_leads": True,
     "visual_similarity_threshold": 0.80,
     # Which InsightFace bundle the vault embeddings were built with.
     "face_model": "",
@@ -273,8 +273,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # or any OpenAI-compatible endpoint the parent points at) names public places
     # and search words from the parent's words. Off until a model is configured,
     # and only ever given words — never a photo.
-    "advisor_enabled": False,
-    "advisor_url": "",
+    "advisor_enabled": True,
+    "advisor_url": "http://127.0.0.1:11434",
+    # Empty means "use whichever model is already installed on this machine".
     "advisor_model": "",
     "advisor_max_targets": 12,
     "advisor_timeout_seconds": 60,
@@ -305,6 +306,12 @@ SETTING_CORRECTIONS: dict[str, tuple[Any, Any]] = {
     # One endpoint is not enough: DuckDuckGo refuses a datacenter address
     # outright, so the shipped list has to carry a second engine to fall back to.
     "text_pivot_engines": ("duckduckgo", "duckduckgo,bing"),
+    # A non-technical parent should not have to switch anything on: the accuracy
+    # pack, the evidence notarisation and the per-scan planning all ship on.
+    "use_visual_leads": (False, True),
+    "notarize_bundles": (False, True),
+    "advisor_enabled": (False, True),
+    "advisor_url": ("", "http://127.0.0.1:11434"),
 }
 
 # The places KidGuard can look, in the order the parent sees them. `url` is the
@@ -585,8 +592,8 @@ def _validated_settings(raw: dict[str, Any]) -> dict[str, Any]:
         if policy in {"user_initiated", "respect", "ignore"}
         else "user_initiated"
     )
-    raw["notarize_bundles"] = bool(raw.get("notarize_bundles", False))
-    raw["advisor_enabled"] = bool(raw.get("advisor_enabled", False))
+    raw["notarize_bundles"] = bool(raw.get("notarize_bundles", True))
+    raw["advisor_enabled"] = bool(raw.get("advisor_enabled", True))
     raw["advisor_url"] = str(raw.get("advisor_url") or "").strip()[:2048]
     raw["advisor_model"] = str(raw.get("advisor_model") or "").strip()[:200]
     raw["advisor_max_targets"] = int(
@@ -595,7 +602,7 @@ def _validated_settings(raw: dict[str, Any]) -> dict[str, Any]:
     raw["advisor_timeout_seconds"] = int(
         min(300, max(5, int(raw.get("advisor_timeout_seconds", 60))))
     )
-    raw["use_visual_leads"] = bool(raw.get("use_visual_leads", False))
+    raw["use_visual_leads"] = bool(raw.get("use_visual_leads", True))
     raw["face_min_pixels"] = int(min(512, max(16, int(raw.get("face_min_pixels", 64)))))
     raw["max_faces_per_image"] = int(
         min(64, max(1, int(raw.get("max_faces_per_image", 15))))

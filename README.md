@@ -469,15 +469,17 @@ become scan targets alongside the sites you saved.
   the local matcher decides what is a match; a wrong suggestion costs one page view, never a false
   finding. Addresses on `localhost`, `127.x`, `10.x`, `192.168.x` and the other private ranges are
   refused outright, so a confused model cannot turn a scan into a request against your own network.
-- **Off by default, and not required.** With no advisor configured the scan still uses your saved
-  sites, the platform roster and the search for your words. If the model is unreachable, the scan
-  says so in the log and carries on with the rest.
-- The model's suggestions and its search words are logged per scan (`Advisor's list of places`,
+- **On out of the box, with nothing to switch on.** KidGuard looks for a model at
+  `http://127.0.0.1:11434` on every scan and uses whichever model that machine has — no name to type,
+  no toggle to find. Install [Ollama](https://ollama.com), run `ollama pull llama3.1`, and the next
+  scan uses it. Everything stays on your computer in that setup: the model, the prompt and the answer.
+- **A missing model is not an error.** If nothing is answering, the scan quietly uses your saved
+  sites, the platform roster and the search for your words, and the card in *Sites & settings* says
+  which of the two is happening. Nothing ever asks you to fix a setting before scanning.
+- The model's suggestions and its search words appear per scan (`Advisor's list of places`,
   `N place(s) suggested`), so you can see exactly what it proposed and whether it was any use.
-
-To try it with a local model, install [Ollama](https://ollama.com), run `ollama pull llama3.1`, then
-put `http://127.0.0.1:11434` and `llama3.1` in the two boxes. Nothing leaves the machine in that
-setup: the model, the prompt and the answer all stay on your computer.
+- Prefer a different runtime? *Model settings* under the card accepts any OpenAI-compatible address
+  ending in `/v1`; the model name is optional there too.
 
 ### Face engine: two choices, both local
 
@@ -496,8 +498,10 @@ UI tells you how many vectors are stale.
 
 ### Optional accuracy packs (still 100% local)
 
-The Scan tab has a card called *Accuracy packs*. Both packs are optional, downloaded once, and
-verified against a pinned SHA-256 checksum before use; nothing else ever leaves the machine.
+The visual pack is on by default and downloads itself once, in the background, the first time the
+app starts — you do not have to install anything. The sharper-face pack is the only thing you may
+want to add by hand, because it is 326 MB. Both are verified against a pinned SHA-256 checksum before
+use, and nothing else ever leaves the machine.
 
 | Pack | Size | What it adds |
 | --- | --- | --- |
@@ -605,7 +609,7 @@ Stored in the local database and edited in the Scan tab (thresholds) or *Sites &
 | `face_similarity_threshold` | `0.45` | Cosine similarity needed for a facial match (0.45–0.75). Lower = finds harder photos of the same child, more lookalikes to dismiss. |
 | `phash_hamming_threshold` | `10` | Max Hamming distance for a hash match (0–20). `0` = identical files only. |
 | `robots_policy` | `user_initiated` | `user_initiated` reads one page as you would in your browser and records the site's robots.txt objection in the evidence; `respect` stops at any page robots.txt disallows (Facebook and Instagram profiles will be skipped); `ignore` never fetches robots.txt. |
-| `notarize_bundles` | `false` | Stamp each exported bundle with OpenTimestamps. Only a file digest leaves the machine. |
+| `notarize_bundles` | `true` | Stamp each exported bundle with OpenTimestamps. Only a file digest leaves the machine. |
 | `face_engine` | `insightface` | `insightface` (512-d, non-commercial weights) or `opencv` (YuNet + SFace, 128-d, MIT/Apache-2.0). |
 | `browser_engine` | `auto` | `auto`, `camoufox` (if installed) or `chromium`. A host that cannot start Camoufox falls back to Chromium and says so in the scan log. |
 | `min_image_dimension` | `150` | Ignore images smaller than this (icons, logos, avatars). |
@@ -626,8 +630,8 @@ Stored in the local database and edited in the Scan tab (thresholds) or *Sites &
 | `text_pivot_keywords` | empty | Words the scheduler may search for (school, club tag, public handle). |
 | `text_pivot_engines` | `duckduckgo,bing` | Comma-separated chain: `duckduckgo`, `bing`, `searxng` (a local instance). An engine that refuses or answers a different question is skipped and reported. |
 | `max_pages_per_site` | `8` | How many pages one domain may contribute to a scan, so one site cannot fill the whole run. |
-| `advisor_enabled` | `false` | Ask a model you run yourself where to look. See *Ask where to look* above. |
-| `advisor_url` / `advisor_model` | empty | Ollama address (`http://127.0.0.1:11434`) or an OpenAI-compatible address ending in `/v1`, and the model name. |
+| `advisor_enabled` | `true` | Ask a model on this computer where to look. See *Ask where to look* above. |
+| `advisor_url` / `advisor_model` | `http://127.0.0.1:11434` / empty | Ollama address, or an OpenAI-compatible address ending in `/v1`. Empty model name means *use whichever model is installed*. |
 | `advisor_max_targets` | `12` | Most places the advisor may add to one scan. |
 | `searxng_url` | empty | Address of your local SearXNG, e.g. `http://127.0.0.1:8080`. |
 | `text_pivot_max_results` | `20` | Results kept per query. |

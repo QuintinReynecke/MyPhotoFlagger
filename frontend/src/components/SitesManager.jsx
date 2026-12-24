@@ -103,20 +103,22 @@ function SiteRow({ site, busy, onToggle, onRemove }) {
   );
 }
 
-/* The list of places is not fixed: an optional model is asked, on every scan,
-   where this child's photos could be. It only ever receives words. */
+/* The list of places is not fixed: on every scan a model running on this
+   computer is asked where this child's photos could be. It is on out of the
+   box — nothing to switch on — and it only ever receives words. */
 function AdvisorCard({ toast }) {
-  const [settings, setSettings] = useState(null);
+  const [state, setState] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [showSetup, setShowSetup] = useState(false);
   const [url, setUrl] = useState("");
   const [model, setModel] = useState("");
 
   const load = useCallback(async () => {
     try {
-      const body = await api.get("/api/settings");
-      setSettings(body);
-      setUrl(body.advisor_url || "");
-      setModel(body.advisor_model || "");
+      const body = await api.get("/api/advisor");
+      setState(body);
+      setUrl(body.url || "");
+      setModel(body.configured_model || "");
     } catch (error) {
       toast.push(error.message, "error");
     }
@@ -130,8 +132,8 @@ function AdvisorCard({ toast }) {
     async (patch, message) => {
       setBusy(true);
       try {
-        const body = await api.put("/api/settings", patch);
-        setSettings(body);
+        await api.put("/api/settings", patch);
+        await load();
         toast.push(message, "success");
       } catch (error) {
         toast.push(error.message, "error");
@@ -139,48 +141,91 @@ function AdvisorCard({ toast }) {
         setBusy(false);
       }
     },
-    [toast],
+    [load, toast],
   );
 
-  if (!settings) return null;
-  const on = Boolean(settings.advisor_enabled);
+  if (!state) return null;
 
   return (
     <Card className="space-y-3 p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.1em] text-brand-ink">
-            <Icon name="radar" className="size-3.5" /> Ask where to look
+            <Icon name="radar" className="size-3.5" /> Where to look, decided
+            every scan
           </p>
           <p className="mt-1 max-w-prose text-[13px] leading-relaxed text-ink-soft">
-            Instead of a fixed list, a model you run yourself can name the public
-            places worth checking for your child&apos;s photos — a school
-            gallery, a club page, a local news site — and the scan visits each
-            one. Only the words you type are sent. Never a photo.
+            Before each scan KidGuard asks a model running on this computer where
+            your child&apos;s photos could plausibly be — a school gallery, a club
+            page, a local news site — and visits every place it names. Only the
+            words you typed are sent. Never a photo.
           </p>
         </div>
-        <Switch
-          checked={on}
-          disabled={busy}
-          onChange={(next) =>
-            save(
-              { advisor_enabled: next },
-              next
-                ? "The advisor will be asked on your next scan."
-                : "The advisor is off; scans use your words and saved sites.",
-            )
-          }
-          label={<span className="sr-only">Ask a model where to look</span>}
-        />
+        <Badge tone={state.available ? "good" : "neutral"} icon={state.available ? "check" : "search"}>
+          {state.available ? "On" : "Searching by words"}
+        </Badge>
       </div>
 
-      {on ? (
-        <div className="flex flex-wrap items-end gap-3">
+      <p className="rounded-xl border border-line bg-paper/70 px-3 py-2 text-[13px] leading-relaxed text-ink-soft">
+        {state.available ? (
+          <>
+            <span className="font-semibold text-ink">{state.model}</span> is
+            answering at {state.url} — its list of places is added to every scan.
+          </>
+        ) : (
+          <>
+            No local model is answering at {state.url || "a model address"}, so
+            scans use the words you typed and the sites you saved. Install{" "}
+            <a
+              className="font-semibold text-brand-ink underline decoration-brand/40 underline-offset-2"
+              href="https://ollama.com"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Ollama
+            </a>{" "}
+            and pull any model to turn this on — nothing else to configure.
+          </>
+        )}
+      </p>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="ghost" size="sm" icon="settings" onClick={() => setShowSetup((v) => !v)}>
+          {showSetup ? "Hide model settings" : "Model settings"}
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          icon="activities"
+          onClick={load}
+          disabled={busy}
+        >
+          Check again
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() =>
+            save(
+              { advisor_enabled: !state.enabled },
+              state.enabled
+                ? "The advisor is off; scans use your words and saved sites."
+                : "The advisor will be asked on your next scan.",
+            )
+          }
+          disabled={busy}
+        >
+          {state.enabled ? "Turn off" : "Turn on"}
+        </Button>
+      </div>
+
+      {showSetup ? (
+        <div className="flex flex-wrap items-end gap-3 border-t border-line-soft pt-3">
           <Field
             label="Model address"
             htmlFor="advisor-url"
             className="min-w-[240px] flex-[2]"
-            hint="Ollama runs at http://127.0.0.1:11434 by default. Any OpenAI-compatible address ending in /v1 also works."
+            hint="Ollama answers at http://127.0.0.1:11434. Any OpenAI-compatible address ending in /v1 also works."
           >
             <input
               id="advisor-url"
@@ -191,13 +236,18 @@ function AdvisorCard({ toast }) {
               onChange={(event) => setUrl(event.target.value)}
             />
           </Field>
-          <Field label="Model name" htmlFor="advisor-model" className="min-w-[160px] flex-1">
+          <Field
+            label="Model name (optional)"
+            htmlFor="advisor-model"
+            className="min-w-[160px] flex-1"
+            hint="Leave empty to use whichever model is installed."
+          >
             <input
               id="advisor-model"
               className={inputClass}
               value={model}
               maxLength={200}
-              placeholder="llama3.1"
+              placeholder="whichever is installed"
               onChange={(event) => setModel(event.target.value)}
             />
           </Field>
@@ -215,12 +265,7 @@ function AdvisorCard({ toast }) {
             Save
           </Button>
         </div>
-      ) : (
-        <p className="text-[12px] leading-snug text-ink-faint">
-          Off by default: without a model the scan still uses your saved sites
-          and the words you typed.
-        </p>
-      )}
+      ) : null}
     </Card>
   );
 }
