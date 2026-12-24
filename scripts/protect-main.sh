@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Make this repository discoverable and lock `main` to owner-reviewed merges.
 #
-# Run it once, from the repository, with a token that has admin rights:
+# Run it once, from the repository, with a token that can administer it:
 #
-#   gh auth login          # or: export GH_TOKEN=<your admin token>
+#   gh auth login                       # your own account
 #   ./scripts/protect-main.sh
+#   # or, with a classic token that has the `repo` scope:
+#   GH_TOKEN=<token> ./scripts/protect-main.sh
 #
 # Everything here is idempotent: run it again after changing the rules.
-# The agent tokens used in CI cannot change repository settings, which is why
-# this is a script you run rather than something the app does for you.
+# Automated agent tokens can read this repository but cannot change its
+# settings, which is exactly why this is a script you run yourself.
 set -euo pipefail
 
 REPO="${REPO:-QuintinReynecke/MyPhotoFlagger}"
@@ -17,24 +19,52 @@ RULESET="main is owner-reviewed only"
 
 say() { printf '\033[1;36m%s\033[0m\n' "$*"; }
 
+# A write that explains the one failure that actually happens here: a token
+# belonging to an app that cannot administer the repository.
+api_write() {
+  local err
+  err="$(mktemp)"
+  if ! gh api "$@" >/dev/null 2>"$err"; then
+    if grep -q "Resource not accessible" "$err"; then
+      cat >&2 <<'MSG'
+This token cannot change repository settings.
+
+Being an admin of the repository is not enough: the token itself needs the
+`repo` scope (classic) or "Administration: write" (fine-grained). Agent tokens
+are deliberately limited to code, so run this with your own:
+
+  gh auth login
+  ./scripts/protect-main.sh
+
+or
+
+  GH_TOKEN=<your classic token> ./scripts/protect-main.sh
+MSG
+      rm -f "$err"
+      return 1
+    fi
+    cat "$err" >&2
+    rm -f "$err"
+    return 1
+  fi
+  rm -f "$err"
+}
+
 say "Repository: $REPO"
 
 # ---------------------------------------------------------------- discoverable
-say "Setting description, topics and homepage…"
-gh api -X PATCH "repos/$REPO" \
+say "Setting the description, topics and merge options…"
+api_write -X PATCH "repos/$REPO" \
   -f description="Local-only detection of a child's photos reposted in public — no cloud, no account, no upload of the original." \
   -f homepage="https://github.com/$REPO#readme" \
-  -f has_issues=true \
-  -f has_wiki=false \
-  -f allow_squash_merge=true \
-  -f allow_merge_commit=true \
-  -f allow_rebase_merge=false \
-  -f delete_branch_on_merge=true \
-  -f squash_merge_commit_title=PR_TITLE \
-  -f squash_merge_commit_message=PR_BODY \
-  >/dev/null
+  -F has_issues=true \
+  -F has_wiki=false \
+  -F allow_squash_merge=true \
+  -F allow_merge_commit=true \
+  -F allow_rebase_merge=false \
+  -F delete_branch_on_merge=true
 
-gh api -X PUT "repos/$REPO/topics" \
+api_write -X PUT "repos/$REPO/topics" \
   -H "Accept: application/vnd.github+json" \
   -f names[]=child-safety \
   -f names[]=privacy \
@@ -46,18 +76,20 @@ gh api -X PUT "repos/$REPO/topics" \
   -f names[]=react \
   -f names[]=playwright \
   -f names[]=offline \
-  -f names[]=open-source \
   -f names[]=sqlite \
-  >/dev/null
+  -f names[]=open-source
 
 # ------------------------------------------------------------------- ruleset
 # One approving review from a code owner, stale approvals dismissed, threads
-# resolved, no force push, no branch deletion, and no direct pushes to main.
+# resolved, no force push, no deletion, no direct push. Only the owner account
+# may bypass, because GitHub does not let anyone approve their own pull request
+# and a single-owner repository would otherwise be unable to merge anything.
 say "Writing the ruleset for the default branch…"
+OWNER_ID="$(gh api "users/$OWNER" --jq '.id')"
 
 existing="$(gh api "repos/$REPO/rulesets" --jq ".[] | select(.name==\"$RULESET\") | .id" || true)"
 if [ -n "$existing" ]; then
-  gh api -X DELETE "repos/$REPO/rulesets/$existing" >/dev/null || true
+  api_write -X DELETE "repos/$REPO/rulesets/$existing"
 fi
 
 body="$(mktemp)"
@@ -69,12 +101,11 @@ cat >"$body" <<JSON
   "enforcement": "active",
   "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
   "bypass_actors": [
-    { "actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always" }
+    { "actor_id": $OWNER_ID, "actor_type": "User", "bypass_mode": "always" }
   ],
   "rules": [
     { "type": "deletion" },
     { "type": "non_fast_forward" },
-    { "type": "required_linear_history" },
     {
       "type": "pull_request",
       "parameters": {
@@ -90,21 +121,27 @@ cat >"$body" <<JSON
 }
 JSON
 
-gh api -X POST "repos/$REPO/rulesets" --input "$body" >/dev/null
+api_write -X POST "repos/$REPO/rulesets" --input "$body"
 
-say "Done. Verify with:"
+say "Done."
 cat <<EOF
 
+Verify:
   gh api repos/$REPO/rulesets --jq '.[] | {name, enforcement}'
-  gh api repos/$REPO | jq '{description, topics}'
+  gh api repos/$REPO --jq '{description, topics}'
 
 What this gives you
   * contributors can only reach main through a pull request
   * that pull request needs an approval from a code owner ($OWNER)
   * a later push dismisses the approval, so it always refers to the final code
   * force pushes and branch deletion on main are rejected
-  * only repository admins can bypass, which is you
+  * only $OWNER can bypass, which is what makes a single-owner repo mergeable
 
-Turn on private vulnerability reports once, in the browser:
-  Settings → Code security → Private vulnerability reporting → Enable
+Two things only the browser can do:
+  * Settings → Code security → Private vulnerability reporting → Enable
+  * Settings → General → Features → Discussions, if you want a Q&A space
+
+Once .github/workflows/ci.yml has run green at least once, you can make those
+checks required by adding a "required_status_checks" rule to the ruleset with
+"checks": [{"context": "backend"}, {"context": "frontend"}].
 EOF

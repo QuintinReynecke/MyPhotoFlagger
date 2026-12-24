@@ -872,7 +872,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first. The short version:
   API, no logins, and no captcha solving.
 
 Issues are the right place for questions about the privacy design; that feedback has shaped most of
-this README.
+this README. Everyone taking part agrees to the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## 14. License
 
