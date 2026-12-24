@@ -790,7 +790,8 @@ class DiscoveryManager:
         Text only: the photo never leaves this computer. One query per public
         platform keeps the number of requests (and the wait) honest. Queries the
         advisor proposed are searched too, so its ideas are tested by the same
-        engine rather than trusted on their own.
+        engines rather than trusted on their own. Every configured engine is
+        asked and the pages are merged, because they index different sites.
         """
         run = EngineRun("keywords", "Keyword search across public sites")
         queries = text_pivot.platform_queries(
@@ -812,6 +813,12 @@ class DiscoveryManager:
         report = text_pivot.discover_queries(queries, settings=settings)
         run.pages = [item["url"] for item in report["results"]]
         run.images = []
+        for item in report.get("per_engine") or []:
+            if item["results"]:
+                self.add_log(
+                    "info",
+                    f"{item['name']}: {plural(item['results'], 'page')}.",
+                )
         for error in report["errors"]:
             self.add_log("warn", f"Keyword search: {error}")
         if report["errors"] and not run.pages:

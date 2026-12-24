@@ -55,10 +55,11 @@ you remain the decision maker.
   `./data/` on this machine. The `data/` folder is git-ignored.
 - The backend binds to `127.0.0.1` only: nothing on your network, let alone the internet, can open
   the app.
-- **Your child's photo never leaves the machine.** There is no upload path in the code — no
-  reverse-image search, no extension endpoint, no cloud backup. The only outbound requests are
-  (a) the public pages you asked it to scan and (b) a text search for the words you typed
-  (DuckDuckGo's HTML endpoint, or your own local SearXNG). Words leave; pictures do not.
+- **Your child's photo never leaves the machine.** The only outbound requests are (a) the public
+  pages you asked it to scan, (b) a text search for the words you typed, asked of every engine in
+  `text_pivot_engines` (DuckDuckGo, Bing, or your own local SearXNG), and (c) a reverse-image
+  search, which is off unless you switch it on and then sends only a 320 px copy with its metadata
+  stripped. The original file is never uploaded.
 - **No login, no session.** KidGuard never signs in, never stores cookies and never accepts a
   session file. What a logged-out visitor cannot see, it reports as a partial scan instead of
   pretending otherwise.
@@ -684,7 +685,7 @@ Stored in the local database and edited in the Scan tab (thresholds) or *Sites &
 | `scheduler_enabled` | `false` | Run the saved-site scan and the word search on a schedule. |
 | `scheduler_interval_minutes` | `360` | How often the scheduler runs (60–10080). |
 | `text_pivot_keywords` | empty | Words the scheduler may search for (school, club tag, public handle). |
-| `text_pivot_engines` | `duckduckgo,bing` | Comma-separated chain: `duckduckgo`, `bing`, `searxng` (a local instance). An engine that refuses or answers a different question is skipped and reported. |
+| `text_pivot_engines` | `duckduckgo,bing` | Comma-separated list: `duckduckgo`, `bing`, `searxng` (a local instance). Every engine listed is asked and their pages are merged; one that refuses or answers a different question is skipped and reported. |
 | `max_pages_per_site` | `8` | How many pages one domain may contribute to a scan, so one site cannot fill the whole run. |
 | `advisor_enabled` | `true` | Ask a model on this computer where to look. See *Ask where to look* above. |
 | `advisor_url` / `advisor_model` | `http://127.0.0.1:11434` / empty | Ollama address, or an OpenAI-compatible address ending in `/v1`. Empty model name means *use whichever model is installed*. |

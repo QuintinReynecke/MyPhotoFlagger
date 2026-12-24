@@ -153,6 +153,62 @@ def test_a_refused_engine_falls_through_to_the_next_one(monkeypatch):
     assert any("bot check" in error for error in report["errors"])
 
 
+def test_every_configured_engine_is_asked_and_the_pages_are_merged(monkeypatch):
+    """Two engines see different sites; stopping at the first would miss half."""
+
+    def duck(query, *, limit=20):
+        return [
+            {"url": "https://school.example/sports-day", "title": "Sports day"},
+            {"url": "https://both.example/shared", "title": "Sports day"},
+        ]
+
+    def bing(query, *, limit=20):
+        return [
+            {"url": "https://both.example/shared", "title": "Sports day"},
+            {"url": "https://club.example/sports-day", "title": "Sports day"},
+        ]
+
+    monkeypatch.setattr(text_pivot, "search_duckduckgo", duck)
+    monkeypatch.setattr(text_pivot, "search_bing", bing)
+    report = text_pivot.discover(
+        "sports day", settings={"text_pivot_engines": "duckduckgo,bing"}
+    )
+
+    urls = [item["url"] for item in report["results"]]
+    assert urls == [
+        "https://school.example/sports-day",
+        "https://both.example/shared",
+        "https://club.example/sports-day",
+    ]
+    assert report["engine"] == "duckduckgo,bing"
+    assert {item["key"]: item["results"] for item in report["per_engine"]} == {
+        "duckduckgo": 2,
+        "bing": 2,
+    }
+
+
+def test_a_refused_engine_does_not_stop_the_others(monkeypatch):
+    """The bot check must cost that engine's pages, not the whole search."""
+
+    def refused(*_args, **_kwargs):
+        raise text_pivot.SearchRefused("bot check")
+
+    def bing(query, *, limit=20):
+        return [{"url": "https://club.example/sports-day", "title": "Sports day"}]
+
+    monkeypatch.setattr(text_pivot, "search_duckduckgo", refused)
+    monkeypatch.setattr(text_pivot, "search_bing", bing)
+    report = text_pivot.discover(
+        "sports day", settings={"text_pivot_engines": "duckduckgo,bing"}
+    )
+
+    assert [item["url"] for item in report["results"]] == [
+        "https://club.example/sports-day"
+    ]
+    statuses = {item["key"]: item["status"] for item in report["per_engine"]}
+    assert statuses == {"duckduckgo": "refused", "bing": "ok"}
+
+
 def test_an_engine_that_ignores_the_words_is_not_used(monkeypatch):
     """Bing answered 'Abraham Lincoln 1860 photograph' with pages about 'Abraham'."""
 

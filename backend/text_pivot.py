@@ -306,12 +306,17 @@ def discover_queries(
     settings: dict[str, Any] | None = None,
     limit: int | None = None,
 ) -> dict[str, Any]:
-    """Run the search engines in turn until one answers the words honestly.
+    """Ask every configured engine, then merge what each answered honestly.
 
-    A single endpoint is not enough: DuckDuckGo answers a datacenter address with
-    a bot check, and Bing can reply with results for a shorter query. Both would
-    look like "no pages found", so each engine's output is checked against the
-    words before it is trusted, and the next engine is tried when it is not.
+    Every engine is asked rather than stopping at the first that replies, because
+    they do not index the same pages. In testing DuckDuckGo refused a datacenter
+    address outright while Bing answered, and Bing once answered a `site:` query
+    with pages from other sites entirely — so one engine's silence says nothing
+    about what another one can see.
+
+    An engine that is refused, or that replies with results unrelated to the
+    words typed, contributes nothing and the others carry on. Each engine's
+    outcome is reported separately so a parent can see which ones actually ran.
     """
     settings = settings or database.get_settings()
     limit = int(limit or settings.get("text_pivot_max_results", 20))
@@ -320,6 +325,7 @@ def discover_queries(
             "queries": [],
             "results": [],
             "errors": ["No keywords were given, so nothing was searched."],
+            "per_engine": [],
         }
 
     configured = [engine for engine in engines(settings) if engine["enabled"]]
@@ -328,9 +334,12 @@ def discover_queries(
             "queries": queries,
             "results": [],
             "errors": ["No search engine is switched on, so nothing was searched."],
+            "per_engine": [],
         }
 
     errors: list[str] = []
+    per_engine: list[dict[str, Any]] = []
+    merged: dict[str, dict[str, str]] = {}
     for engine in configured:
         results: list[dict[str, str]] = []
         seen: set[str] = set()
@@ -353,27 +362,47 @@ def discover_queries(
                     continue
                 seen.add(item["url"])
                 results.append({**item, "query": query, "engine": engine["key"]})
-        if results:
-            if ignored:
+        for item in results:
+            merged.setdefault(item["url"], item)
+        per_engine.append(
+            {
+                "key": engine["key"],
+                "name": engine["name"],
+                "results": len(results),
+                "status": "ok" if results else ("refused" if refused else "empty"),
+                "note": refused[0] if refused else "",
+            }
+        )
+        for message in dict.fromkeys(refused):
+            errors.append(f"{engine['name']}: {message}")
+        if ignored:
+            if results:
                 errors.append(
                     f"{engine['name']} ignored the words in {len(ignored)} "
                     f"search(es); those were skipped."
                 )
-            return {
-                "queries": queries,
-                "results": results,
-                "errors": errors,
-                "engine": engine["key"],
-                "engine_name": engine["name"],
-            }
-        for message in dict.fromkeys(refused):
-            errors.append(f"{engine['name']}: {message}")
-        if ignored:
-            errors.append(
-                f"{engine['name']} answered with results that were not about the "
-                f"words typed, so nothing from it was used."
-            )
-    return {"queries": queries, "results": [], "errors": errors}
+            else:
+                errors.append(
+                    f"{engine['name']} answered with results that were not about "
+                    f"the words typed, so nothing from it was used."
+                )
+
+    contributing = [item for item in per_engine if item["results"]]
+    if not merged:
+        return {
+            "queries": queries,
+            "results": [],
+            "errors": errors,
+            "per_engine": per_engine,
+        }
+    return {
+        "queries": queries,
+        "results": list(merged.values()),
+        "errors": errors,
+        "engine": ",".join(item["key"] for item in contributing),
+        "engine_name": ", ".join(item["name"] for item in contributing),
+        "per_engine": per_engine,
+    }
 
 
 def queue_results(results: list[dict[str, str]]) -> list[dict[str, Any]]:
