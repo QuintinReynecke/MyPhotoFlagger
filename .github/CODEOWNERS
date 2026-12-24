@@ -1,0 +1,6 @@
+# Owners of every path in this repository.
+#
+# A pull request touching anything here needs an approval from one of these
+# accounts before it can be merged. With the ruleset in scripts/protect-main.sh
+# active, that approval is also the only way anything reaches `main`.
+* @QuintinReynecke

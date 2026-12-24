@@ -1,0 +1,28 @@
+name: An idea
+description: Something that would make the app more useful to a parent
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Phase 1 is detection and evidence only. Ideas about automated reporting
+        or takedowns are welcome, but they need design first — open the issue and
+        we will talk it through rather than merging code straight away.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem a parent has
+      description: Describe the situation, not the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you have in mind
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy
+      options:
+        - label: This does not send a vault original off the machine
+          required: true

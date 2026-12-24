@@ -1,0 +1,46 @@
+name: Something is broken
+description: A scan, a match, or the app itself did not do what it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please do not attach real photos of your child,
+        and do not paste evidence bundles. A screenshot of the scan log is
+        usually enough.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what you got.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Scan log
+      description: Copy the lines from the scan log, or the terminal output.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Shown at the bottom of the sidebar.
+      placeholder: "1.0.0"
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Operating system, and whether the face engine reported ready.
+      placeholder: "Windows 11, face engine ready — buffalo_s"
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where
+      options:
+        - Adding photos
+        - Running a scan
+        - A finding looks wrong
+        - Evidence bundle
+        - Settings
+        - Install or startup

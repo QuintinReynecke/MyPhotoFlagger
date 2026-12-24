@@ -854,7 +854,27 @@ Logs from `start.sh` are printed in the terminal; the backend also logs to it (`
   (FileVault/BitLocker), and be careful where you copy evidence bundles.
 - **HEIC/HEIF** photos are not decoded out of the box; export them as JPEG first.
 
-## 13. License
+## 13. Contributing
+
+The project is public and contributions are welcome — especially from people who have run it on a
+real machine, on Windows, or with a child's actual photos in the vault.
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) first. The short version:
+
+- **`main` is owner-reviewed.** Only the repository owners merge. Everything arrives through a pull
+  request, and a pull request needs an approving review from a code owner
+  ([`.github/CODEOWNERS`](.github/CODEOWNERS)); a later push dismisses that approval, so it always
+  refers to the final code. Direct pushes, force pushes and branch deletion are rejected.
+- **A pull request must pass three checks** — `ruff check backend`, `pytest backend/tests`,
+  `npm run build` — and CI runs the same three.
+- **The privacy rules are not negotiable.** The vault original never leaves the machine, the only
+  upload is the 320 px EXIF-stripped copy in `backend/reverse_image.py`, there is no cloud or paid
+  API, no logins, and no captcha solving.
+
+Issues are the right place for questions about the privacy design; that feedback has shaped most of
+this README.
+
+## 14. License
 
 MIT — see [LICENSE](LICENSE). Use it, fork it, improve it, and keep children's photos on their
 parents' machines.
