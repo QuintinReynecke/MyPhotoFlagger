@@ -54,6 +54,33 @@ def test_copy_recall_writes_json(copy_recall, fixtures_dir, tmp_path):
     assert json.loads(out.read_text())["positive_pairs"] > 0
 
 
+def test_copy_recall_counts_unrelated_photos_as_negatives(
+    copy_recall, fixtures_dir, tmp_path, capsys
+):
+    """One negative pair is an anecdote, so the report must say so out loud."""
+    lone = copy_recall.evaluate([fixtures_dir / "face_a.jpg"])
+    assert lone["negative_pairs"] == 0
+    copy_recall._print_table(lone)
+    assert "anecdote" in capsys.readouterr().out
+
+    negatives = tmp_path / "negatives"
+    negatives.mkdir()
+    Image.open(fixtures_dir / "face_b.jpg").save(negatives / "stranger.jpg")
+    report = copy_recall.evaluate([fixtures_dir / "face_a.jpg"], [negatives / "stranger.jpg"])
+    assert report["negative_pairs"] == 1
+    assert report["unrelated_photos"] == ["stranger.jpg"]
+
+
+def test_copy_recall_quotes_the_threshold_the_app_ships(copy_recall, fixtures_dir):
+    report = copy_recall.evaluate([fixtures_dir / "face_a.jpg"])
+    import database
+
+    assert (
+        report["shipped_thresholds"]["phash_hamming_threshold"]
+        == database.DEFAULT_SETTINGS["phash_hamming_threshold"]
+    )
+
+
 def test_face_calibration_separates_a_copy_from_a_stranger(
     face_calibration, fixtures_dir, tmp_path
 ):

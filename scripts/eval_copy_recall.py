@@ -24,6 +24,7 @@ from pathlib import Path
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_DIR / "backend"))
 
+import database  # noqa: E402
 import vision_engine  # noqa: E402
 from PIL import Image, ImageDraw, ImageFilter  # noqa: E402
 
@@ -116,7 +117,13 @@ def _hash_of(image: Image.Image) -> dict:
     }
 
 
-def evaluate(fixtures: list[Path]) -> dict:
+def evaluate(fixtures: list[Path], unrelated: list[Path] | None = None) -> dict:
+    """Measure recall on edits of `fixtures`, and FPR against every other photo.
+
+    `unrelated` adds photos that must never match a fixture. Without them the
+    false-positive rate rests on a single pair, which is an anecdote, not a
+    rate; the report says so rather than printing a confident 0.00.
+    """
     originals = []
     for path in fixtures:
         image = vision_engine.load_image(path)
@@ -143,9 +150,14 @@ def evaluate(fixtures: list[Path]) -> dict:
                 }
             )
 
+    others = list(originals)
+    for path in unrelated or []:
+        image = vision_engine.load_image(path)
+        others.append({"path": str(path), "hash": _hash_of(image), "edits": {}})
+
     negatives: list[dict] = []
-    for index, first in enumerate(originals):
-        for second in originals[index + 1 :]:
+    for index, first in enumerate(others):
+        for second in others[index + 1 :]:
             negatives.append(
                 {
                     "a": Path(first["path"]).name,
@@ -222,8 +234,11 @@ def evaluate(fixtures: list[Path]) -> dict:
         "phash_curve": phash_curve,
         "pdq_curve": pdq_curve,
         "by_edit": by_edit,
+        "unrelated_photos": [Path(path).name for path in unrelated or []],
         "shipped_thresholds": {
-            "phash_hamming_threshold": 10,
+            "phash_hamming_threshold": int(
+                database.DEFAULT_SETTINGS["phash_hamming_threshold"]
+            ),
             "pdq_threshold_percent": round(vision_engine.PDQ_MATCH_THRESHOLD * 100, 1),
         },
     }
@@ -231,9 +246,21 @@ def evaluate(fixtures: list[Path]) -> dict:
 
 def _print_table(report: dict) -> None:
     print(f"fixtures: {', '.join(report['fixtures'])}")
+    if report.get("unrelated_photos"):
+        print(f"unrelated: {', '.join(report['unrelated_photos'])}")
     print(
         f"positive pairs: {report['positive_pairs']}  "
         f"negative pairs: {report['negative_pairs']}"
+    )
+    if report["negative_pairs"] < 20:
+        print(
+            f"  ! {report['negative_pairs']} negative pair(s): the FPR column is an\n"
+            "    anecdote at this size, not a rate. Point --negatives at a folder\n"
+            "    of photos of other people to make it meaningful."
+        )
+    print(
+        f"shipped: pHash <= {report['shipped_thresholds']['phash_hamming_threshold']} bits, "
+        f"PDQ <= {report['shipped_thresholds']['pdq_threshold_percent']}% of bits"
     )
     print("\npHash (64-bit Hamming distance)")
     print(f"  {'threshold':>9}  {'recall':>7}  {'FPR':>7}")
@@ -266,6 +293,12 @@ def main(argv: list[str] | None = None) -> int:
         help="folder holding local photos to edit",
     )
     parser.add_argument("--limit", type=int, default=4, help="how many photos to use")
+    parser.add_argument(
+        "--negatives",
+        type=Path,
+        default=None,
+        help="folder of unrelated photos that must never match a fixture",
+    )
     parser.add_argument("--json", type=Path, default=None, help="write the report here")
     args = parser.parse_args(argv)
 
@@ -278,7 +311,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"No photos found in {args.fixtures}", file=sys.stderr)
         return 2
 
-    report = evaluate(fixtures)
+    unrelated = []
+    if args.negatives:
+        unrelated = sorted(
+            path
+            for path in args.negatives.iterdir()
+            if path.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
+        )
+        if not unrelated:
+            print(f"No photos found in {args.negatives}", file=sys.stderr)
+            return 2
+
+    report = evaluate(fixtures, unrelated)
     _print_table(report)
     if args.json:
         args.json.write_text(json.dumps(report, indent=2), encoding="utf-8")

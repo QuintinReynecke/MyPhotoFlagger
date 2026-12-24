@@ -428,6 +428,28 @@ edits (90° rotation, heavy crops) are the misses. That is why the pipeline uses
 both hashes, orientation variants and facial matching together, and why the
 number on the card is a tier rather than a promise.
 
+**The false-positive column is only as good as the photos you give it.** With the
+bundled fixtures it rests on a single negative pair, so the tool prints a warning
+instead of a confident `0.00`, and `--negatives <folder>` adds photos of other
+people:
+
+```bash
+python scripts/eval_copy_recall.py --negatives ~/Pictures/not-my-child
+```
+
+Run it that way before you trust a threshold. Ten pairs is still a hint; a few
+hundred is a rate.
+
+**Does the small upload still find things?** Measured once against Yandex with a
+public-domain portrait, comparing what each copy returned: the full-size photo
+returned 56 pages and 44 images, the 320 px copy 54 pages and 46 images, the
+160 px copy 59 pages and 41 images — the same volume of leads from every size,
+with about two thirds of the exact image URLs in common. Shrinking the upload
+does not starve the search, it shifts which results come back. That is a single
+observation on one photo, not a recall figure: a real leak on a small site is
+found or missed by the index, not by this app, and no local test can tell you
+which.
+
 Every image that does **not** match is deleted immediately from the temporary scan cache; only
 findings keep a copy, plus one screenshot per matched page.
 
