@@ -359,6 +359,17 @@ Flow: `POST /api/scan/all` → `DiscoveryManager` (thread) → discovery propose
   (`planner.discover_model()` reads `/api/tags`, or `/models` for a `/v1` endpoint). A missing model
   is `status="off"` with a plain note — no warning, no engine row, no setup demanded of the parent —
   and the deterministic targets (saved sites, roster, keyword search) always remain in the plan.
+- **Repository settings are not ours to change.** The token used in this
+  environment can push code but gets 403 on rulesets, branch protection and
+  topics. Anything in that space belongs in `scripts/protect-main.sh` for the
+  owner to run, never in an agent's optimistic `gh api` call. `main` is
+  owner-reviewed: pull request, code-owner approval, green `backend` and
+  `frontend` jobs, no force push.
+- **CI installs `requirements-dev.txt`, not just `requirements.txt`** (pytest and
+  ruff live there), and installs Chromium with
+  `PLAYWRIGHT_BROWSERS_PATH=$GITHUB_WORKSPACE/.playwright-browsers`, because
+  `paths.py` pins browsers inside the project. Miss either and every browser
+  test fails with "Executable doesn't exist".
 - **Reverse image search is the only upload, and it sends a derivative.**
   `backend/reverse_image.py` builds a 320 px, EXIF-free copy in a temp folder,
   uploads it once per engine, and deletes it in a `finally`. The vault file is
