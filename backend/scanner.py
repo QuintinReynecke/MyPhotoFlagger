@@ -1605,7 +1605,9 @@ def manual_scan_image(
     worker = Scanner(settings=settings, vault_index=vault_index, log=emit)
 
     with sync_playwright() as playwright:
-        browser, context, browser_info = browser_module.build_context(playwright, settings)
+        browser, context, browser_info = browser_module.build_context(
+            playwright, settings
+        )
         try:
             page = context.new_page()
             page.set_default_timeout(30_000)

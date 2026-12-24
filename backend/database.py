@@ -278,6 +278,12 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Empty means "use whichever model is already installed on this machine".
     "advisor_model": "",
     "advisor_max_targets": 12,
+    # Reverse image search: the only part that hands anything to a third party,
+    # and it hands over a small copy with no metadata, never the original.
+    "reverse_image_enabled": True,
+    "reverse_image_engines": "lens,yandex",
+    "reverse_image_derivative_px": 320,
+    "reverse_image_max_photos": 5,
     "advisor_timeout_seconds": 60,
     # Recurring scans. Off until the parent switches it on.
     "scheduler_enabled": False,
@@ -601,6 +607,16 @@ def _validated_settings(raw: dict[str, Any]) -> dict[str, Any]:
     )
     raw["advisor_timeout_seconds"] = int(
         min(300, max(5, int(raw.get("advisor_timeout_seconds", 60))))
+    )
+    raw["reverse_image_enabled"] = bool(raw.get("reverse_image_enabled", True))
+    raw["reverse_image_engines"] = str(
+        raw.get("reverse_image_engines") or "lens,yandex"
+    ).strip()[:120]
+    raw["reverse_image_derivative_px"] = int(
+        min(1024, max(160, int(raw.get("reverse_image_derivative_px", 320))))
+    )
+    raw["reverse_image_max_photos"] = int(
+        min(20, max(1, int(raw.get("reverse_image_max_photos", 5))))
     )
     raw["use_visual_leads"] = bool(raw.get("use_visual_leads", True))
     raw["face_min_pixels"] = int(min(512, max(16, int(raw.get("face_min_pixels", 64)))))

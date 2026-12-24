@@ -368,7 +368,7 @@ def build_summary(match: dict[str, Any]) -> str:
         "HOW SURE TO BE",
         "  The score is a similarity measurement, not a probability. Look at the two",
         "  pictures side by side before you decide. If this is not your child, press",
-        "  \"Not this person\" in KidGuard so the same picture is never flagged again.",
+        '  "Not this person" in KidGuard so the same picture is never flagged again.',
         "",
         "HOW MUCH OF THE PAGE WAS READ",
         f"  Capture mode: {coverage['capture_mode']}",
@@ -535,7 +535,9 @@ def build_bundle(match: dict[str, Any]) -> Path:
         target_dir = paths.verified_evidence_dir() / f"match_{int(fresh['id'])}"
         if not target_dir.exists():
             locked_match = lock_verified_evidence(fresh)
-            target_dir = paths.verified_evidence_dir() / f"match_{int(locked_match['id'])}"
+            target_dir = (
+                paths.verified_evidence_dir() / f"match_{int(locked_match['id'])}"
+            )
     else:
         target_dir = paths.bundle_dir() / "work" / f"match_{int(fresh['id'])}"
         target_dir.mkdir(parents=True, exist_ok=True)

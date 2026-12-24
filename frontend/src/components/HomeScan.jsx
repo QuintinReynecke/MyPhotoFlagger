@@ -332,8 +332,10 @@ export default function HomeScan({ onMatchFound, onOpenSavedSites }) {
 
           <p className="mt-3 flex items-start gap-1.5 text-[11px] leading-snug text-brand-ink">
             <Icon name="lock" className="mt-0.5 size-3.5 shrink-0" />
-            100% local storage: photos never leave your device. No account, no
-            login, no cloud.
+            100% local storage: your originals stay on this device. No account,
+            no login, no cloud. Scans send a 320px copy with no camera data to
+            two image indexes, because that is how a stolen copy is found — the
+            switch is under Sites &amp; settings.
           </p>
 
           <label className="mt-4 block">

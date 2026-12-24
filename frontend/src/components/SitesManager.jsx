@@ -106,6 +106,117 @@ function SiteRow({ site, busy, onToggle, onRemove }) {
 /* The list of places is not fixed: on every scan a model running on this
    computer is asked where this child's photos could be. It is on out of the
    box — nothing to switch on — and it only ever receives words. */
+function ReverseImageCard({ toast }) {
+  const [settings, setSettings] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      setSettings(await api.get("/api/settings"));
+    } catch (error) {
+      toast.push(error.message, "error");
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const save = useCallback(
+    async (patch, message) => {
+      setBusy(true);
+      try {
+        await api.put("/api/settings", patch);
+        await load();
+        toast.push(message, "success");
+      } catch (error) {
+        toast.push(error.message, "error");
+      } finally {
+        setBusy(false);
+      }
+    },
+    [load, toast],
+  );
+
+  if (!settings) return null;
+  const on = Boolean(settings.reverse_image_enabled);
+  const px = settings.reverse_image_derivative_px || 320;
+  const photos = settings.reverse_image_max_photos || 5;
+
+  return (
+    <Card className="space-y-3 p-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.1em] text-brand-ink">
+            <Icon name="search" className="size-3.5" /> Finding copies anywhere on
+            the web
+          </p>
+          <p className="mt-1 max-w-prose text-[13px] leading-relaxed text-ink-soft">
+            The places a photo is stolen and reused — an advert, a scraped
+            profile, a meme page — are found by asking an image index, not by
+            crawling pages. KidGuard asks Google Lens and Yandex on every scan,
+            and they see a {px}px copy with the camera details and location
+            stripped out. Your full-resolution photo is never sent.
+          </p>
+        </div>
+        <Badge tone={on ? "good" : "neutral"} icon={on ? "check" : "lock"}>
+          {on ? "On" : "Off"}
+        </Badge>
+      </div>
+
+      <p className="rounded-xl border border-line bg-paper/70 px-3 py-2 text-[13px] leading-relaxed text-ink-soft">
+        {on ? (
+          <>
+            Up to {photos} of your photos are checked per scan. The small copy is
+            deleted from this computer the moment the search returns — and no
+            provider offers a way to withdraw an upload, which is exactly why it
+            is small and stripped.
+          </>
+        ) : (
+          <>
+            Off, so nothing at all leaves this computer. You will still find
+            copies on the sites you saved and the ones your words lead to, but not
+            the ones an index knows about.
+          </>
+        )}
+      </p>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={busy}
+          onClick={() =>
+            save(
+              { reverse_image_enabled: !on },
+              on
+                ? "Reverse image search is off. Nothing leaves this computer."
+                : "Reverse image search is on. Only a small, stripped copy is sent.",
+            )
+          }
+        >
+          {on ? "Turn off" : "Turn on"}
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={busy}
+          onClick={() =>
+            save(
+              { reverse_image_derivative_px: px === 320 ? 160 : 320 },
+              px === 320
+                ? "Uploads are now 160px — fewer pixels, fewer matches."
+                : "Uploads are now 320px — the best balance for matching.",
+            )
+          }
+        >
+          {px === 320 ? "Send a smaller copy (160px)" : "Use the 320px copy"}
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
 function AdvisorCard({ toast }) {
   const [state, setState] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -574,6 +685,7 @@ export default function SitesManager() {
       </Card>
 
       <AdvisorCard toast={toast} />
+      <ReverseImageCard toast={toast} />
 
       <Card className="space-y-2 p-4">
         <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.1em] text-brand-ink">

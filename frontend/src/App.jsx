@@ -255,7 +255,7 @@ function Dashboard() {
               <Icon name="lock" className="size-3.5" /> 100% local storage
             </p>
             <p className="mt-1 text-[11px] leading-snug text-brand-ink/80">
-              Photos never leave your device. No account, no cloud, no fees.
+              Your photos stay on this device. No account, no cloud, no fees.
             </p>
           </div>
           <div className="text-[11px] leading-relaxed text-ink-faint">

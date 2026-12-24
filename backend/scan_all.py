@@ -29,9 +29,7 @@ class ScanAllError(RuntimeError):
     """Shown verbatim to the parent, so keep it a sentence they can act on."""
 
 
-def queries_preview(
-    keywords: str, settings: dict[str, Any] | None = None
-) -> list[str]:
+def queries_preview(keywords: str, settings: dict[str, Any] | None = None) -> list[str]:
     """The exact queries a scan would send, so the parent can see them first."""
     settings = settings or database.get_settings()
     return text_pivot.platform_queries(
@@ -93,7 +91,9 @@ def status() -> dict[str, Any]:
     """Live progress plus the settings the home screen echoes back."""
     settings = database.get_settings()
     snapshot = discovery.discovery_manager.snapshot()
-    keywords = str(snapshot.get("keywords") or settings.get("text_pivot_keywords") or "")
+    keywords = str(
+        snapshot.get("keywords") or settings.get("text_pivot_keywords") or ""
+    )
     return {
         **snapshot,
         "keywords": keywords,

@@ -30,7 +30,9 @@ def test_instagram_login_wall_is_reported_as_a_partial_look(monkeypatch):
         "_gallery_dl_items",
         lambda *a, **k: ([], "[instagram][warning] Login required to view this"),
     )
-    result = deepwalk.walk("https://www.instagram.com/natgeo/", platform_key="instagram")
+    result = deepwalk.walk(
+        "https://www.instagram.com/natgeo/", platform_key="instagram"
+    )
     assert result.login_wall
     assert result.count == 0
     assert "login" in result.summary().lower()

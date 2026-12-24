@@ -481,6 +481,36 @@ become scan targets alongside the sites you saved.
 - Prefer a different runtime? *Model settings* under the card accepts any OpenAI-compatible address
   ending in `/v1`; the model name is optional there too.
 
+### Finding copies anywhere on the web (reverse image search)
+
+Crawling the sites you saved will never find the advert that reused your child's
+photo on a domain you have never heard of. Only an image index can, so KidGuard
+asks two of them — **Google Lens** and **Yandex** — on every scan, out of the box.
+
+This is the one part of the app that hands anything to a third party, so it hands
+over as little as possible:
+
+| What goes out | What never goes out |
+| --- | --- |
+| A 320 px copy, re-encoded at quality 60 | The vault original, at full resolution |
+| Nothing else — no words, no filenames | EXIF: GPS location, camera model, timestamp |
+| Once per photo per scan | Your library, your findings, your evidence |
+
+The copy is written to a temporary folder, uploaded, and deleted in the same
+breath; `data/vault/` is only ever read. There is no "withdraw the upload" step,
+because no provider offers one — which is precisely why the copy is small and
+stripped rather than the original.
+
+Both engines are on by default. Turn them off in *Sites & settings → Finding
+copies anywhere on the web* if you would rather nothing left the machine at all;
+the app then searches only the sites you saved and the pages your words lead to.
+The same card can shrink the copy to 160 px if you want the smallest possible
+upload, at the cost of a few matches.
+
+If a provider answers with a captcha, that search stops and the scan says so
+(`Google Lens: Google asked for a captcha, so that search stopped.`) — KidGuard
+never solves captchas, and the rest of the scan carries on.
+
 ### Face engine: two choices, both local
 
 | Engine | Vectors | Licence | When to pick it |
@@ -609,6 +639,10 @@ Stored in the local database and edited in the Scan tab (thresholds) or *Sites &
 | `face_similarity_threshold` | `0.45` | Cosine similarity needed for a facial match (0.45–0.75). Lower = finds harder photos of the same child, more lookalikes to dismiss. |
 | `phash_hamming_threshold` | `10` | Max Hamming distance for a hash match (0–20). `0` = identical files only. |
 | `robots_policy` | `user_initiated` | `user_initiated` reads one page as you would in your browser and records the site's robots.txt objection in the evidence; `respect` stops at any page robots.txt disallows (Facebook and Instagram profiles will be skipped); `ignore` never fetches robots.txt. |
+| `reverse_image_enabled` | `true` | Ask Google Lens and Yandex where else a photo appears. Only a 320 px stripped copy is sent. |
+| `reverse_image_engines` | `lens,yandex` | Which indexes to ask. |
+| `reverse_image_derivative_px` | `320` | Long side of the uploaded copy. 160–1024. |
+| `reverse_image_max_photos` | `5` | How many vault photos are checked per scan. |
 | `notarize_bundles` | `true` | Stamp each exported bundle with OpenTimestamps. Only a file digest leaves the machine. |
 | `face_engine` | `insightface` | `insightface` (512-d, non-commercial weights) or `opencv` (YuNet + SFace, 128-d, MIT/Apache-2.0). |
 | `browser_engine` | `auto` | `auto`, `camoufox` (if installed) or `chromium`. A host that cannot start Camoufox falls back to Chromium and says so in the scan log. |

@@ -76,12 +76,67 @@ def gallery_site(tmp_path, face_a):
 # --------------------------------------------------------------------------- #
 # The engine set: text only
 # --------------------------------------------------------------------------- #
-def test_nothing_in_the_engine_set_uploads_a_photo():
+def test_the_page_engines_still_upload_nothing():
+    """Page engines read public pages only; uploads live in reverse_image."""
     catalogue = discovery.catalogue()
     assert [engine["key"] for engine in catalogue] == ["expand"]
     assert all(engine["uploads_photo"] is False for engine in catalogue)
     assert all(engine["ready"] is True for engine in catalogue)
-    assert not hasattr(discovery, "harvest"), "the reverse-image parsers are gone"
+
+
+def test_the_only_upload_path_sends_a_stripped_copy(monkeypatch, gallery_site, face_a):
+    """A scan uses the index's answer, and only a derivative ever leaves."""
+    import time
+
+    import reverse_image
+    from main import _ingest_photo
+
+    _ingest_photo(face_a, "child.jpg")
+    database.update_settings(
+        {
+            "page_delay_min": 0,
+            "page_delay_max": 0,
+            "reverse_image_enabled": True,
+            "reverse_image_engines": "lens",
+        }
+    )
+
+    uploaded: list[bytes] = []
+    original = Path(database.list_vault_photos()[0]["rel_path"])
+    vault_file = paths.data_dir() / original
+    original_bytes = vault_file.read_bytes()
+    real_search = reverse_image.search
+
+    def fake_search(context, photos, settings, *, limit=100, runner=None, log=None):
+        # Stand in for the engine, but still build and delete the real copy.
+        def engine(key, ctx, path, cap):
+            uploaded.append(Path(path).read_bytes())
+            assert max(Image.open(path).size) == 320
+            return reverse_image.Result(
+                key, "Google Lens", "ok", pages=[gallery_site + "/gallery/photo-album/"]
+            )
+
+        return real_search(
+            context, photos, settings, limit=limit, runner=engine, log=log
+        )
+
+    monkeypatch.setattr(discovery.reverse_image, "search", fake_search)
+
+    manager = discovery.DiscoveryManager()
+    manager.start(
+        discovery.DiscoveryRequest(engines=["expand"], seed_urls=[gallery_site + "/"])
+    )
+    deadline = time.time() + 120
+    while manager.is_running() and time.time() < deadline:
+        time.sleep(0.5)
+    assert not manager.is_running(), "the discovery job did not finish in time"
+
+    status = manager.snapshot()
+    keys = [engine["key"] for engine in status["engines"]]
+    assert "lens" in keys, "the image index was never asked"
+    assert uploaded, "no copy was sent"
+    assert all(payload != original_bytes for payload in uploaded), "the original left"
+    assert vault_file.read_bytes() == original_bytes
 
 
 def test_keyword_fan_out_is_one_query_per_platform(monkeypatch):

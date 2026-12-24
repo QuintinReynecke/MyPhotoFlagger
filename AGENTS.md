@@ -359,6 +359,15 @@ Flow: `POST /api/scan/all` → `DiscoveryManager` (thread) → discovery propose
   (`planner.discover_model()` reads `/api/tags`, or `/models` for a `/v1` endpoint). A missing model
   is `status="off"` with a plain note — no warning, no engine row, no setup demanded of the parent —
   and the deterministic targets (saved sites, roster, keyword search) always remain in the plan.
+- **Reverse image search is the only upload, and it sends a derivative.**
+  `backend/reverse_image.py` builds a 320 px, EXIF-free copy in a temp folder,
+  uploads it once per engine, and deletes it in a `finally`. The vault file is
+  only ever read; `tests/test_reverse_image.py` and
+  `test_the_only_upload_path_sends_a_stripped_copy` pin that down. Never send the
+  original, never send it twice for the same photo, and never claim a provider
+  can be made to delete an upload — none offers an endpoint for it.
+- **Tests must never upload.** `conftest.py` sets `reverse_image_enabled: False`
+  for every test; the engines are stubbed where the path is exercised.
 - **Nothing that is local should need switching on.** `use_visual_leads` and `notarize_bundles`
   default to true and `ensure_accuracy_pack()` fetches the visual pack in the background on first
   start. The one thing that stays opt-in is anything that would send a photo off the machine.

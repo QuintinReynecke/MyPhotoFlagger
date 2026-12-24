@@ -24,6 +24,17 @@ def isolated_data(tmp_path, monkeypatch):
     )
     paths.ensure_dirs()
     database.init_db()
+    # A scan must never upload a fixture photo to a real image index during the
+    # test run: reverse image search is exercised directly in
+    # test_reverse_image.py, where the engines are stubbed. Written straight to
+    # the table so the settings version stays at "never migrated" for the
+    # upgrade tests.
+    with database.connect() as conn:
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('reverse_image_enabled', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (database.json.dumps(False),),
+        )
     # The default roster points at real platforms; a test must never open them.
     database.set_all_sites_enabled(False)
     return data_dir

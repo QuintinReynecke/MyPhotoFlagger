@@ -415,6 +415,10 @@ class SettingsPatch(BaseModel):
     advisor_model: str | None = Field(default=None, max_length=200)
     advisor_max_targets: int | None = None
     advisor_timeout_seconds: int | None = None
+    reverse_image_enabled: bool | None = None
+    reverse_image_engines: str | None = Field(default=None, max_length=120)
+    reverse_image_derivative_px: int | None = None
+    reverse_image_max_photos: int | None = None
 
 
 class UrlPayload(BaseModel):

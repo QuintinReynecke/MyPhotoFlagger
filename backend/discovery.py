@@ -21,8 +21,10 @@ from urllib.parse import urlparse
 
 import browser as browser_module
 import database
+import paths
 import planner
 import platforms
+import reverse_image
 import sources as sources_module
 import text_pivot
 from playwright.sync_api import sync_playwright
@@ -846,6 +848,41 @@ class DiscoveryManager:
         self._record(run)
         return run, list(plan.queries)
 
+    def _reverse_image_runs(
+        self, context: Any, settings: dict[str, Any]
+    ) -> list[EngineRun]:
+        """Ask the image indexes where else this photo appears.
+
+        Only a small, metadata-free copy is uploaded (see reverse_image.py); the
+        vault original is never read for upload and never leaves the disk.
+        """
+        photos = []
+        for photo in database.list_vault_photos():
+            path = paths.data_dir() / photo["rel_path"]
+            if path.exists():
+                photos.append(path)
+        if not photos:
+            return []
+        self._set(current_label="Asking the image indexes", current_url="")
+        results = reverse_image.search(context, photos, settings, log=self.add_log)
+        runs: list[EngineRun] = []
+        for result in results:
+            run = EngineRun(result.key, result.name, result.status, note=result.note)
+            run.pages = list(result.pages)
+            run.images = list(result.images)
+            self._record(run)
+            runs.append(run)
+            if result.status == "ok":
+                self.add_log(
+                    "info",
+                    f"{result.name}: {plural(len(result.pages), 'page')} and "
+                    f"{plural(len(result.images), 'direct image')} to verify.",
+                )
+            elif result.note:
+                level = "warn" if result.status == "blocked" else "info"
+                self.add_log(level, f"{result.name}: {result.note}")
+        return runs
+
     def _discover(
         self,
         settings: dict[str, Any],
@@ -874,6 +911,8 @@ class DiscoveryManager:
                 "info", "Looking as an anonymous visitor — no account, no cookie jar."
             )
             try:
+                if settings.get("reverse_image_enabled"):
+                    runs.extend(self._reverse_image_runs(context, settings))
                 for engine_key in engines:
                     if self._stop.is_set():
                         break

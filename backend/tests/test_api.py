@@ -287,7 +287,9 @@ def test_full_scan_review_and_evidence_bundle(client, matching_site, face_a):
         assert f"{bag}/data/SUMMARY.txt" in archive.namelist()
         summary = archive.read(f"{bag}/data/SUMMARY.txt").decode()
     assert "WHO" in summary and "WHERE" in summary and "WHY IT MATCHED" in summary
-    assert client.get(f"/api/matches/{match['id']}").json()["match"]["status"] == "pending"
+    assert (
+        client.get(f"/api/matches/{match['id']}").json()["match"]["status"] == "pending"
+    )
     assert not (paths.verified_evidence_dir() / f"match_{match['id']}").exists()
 
     report = client.get(f"/api/matches/{match['id']}/report").json()
@@ -564,7 +566,9 @@ def test_there_is_no_login_surface_at_all(client):
         ("post", "/api/discover"),
     ):
         response = getattr(client, method)(path)
-        assert response.status_code in {404, 405}, f"{method.upper()} {path} still answers"
+        assert response.status_code in {404, 405}, (
+            f"{method.upper()} {path} still answers"
+        )
 
     settings = client.get("/api/settings").json()
     for key in ("use_own_session", "session_headful", "session_cookies_file"):
