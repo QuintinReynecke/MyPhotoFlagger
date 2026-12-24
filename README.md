@@ -866,7 +866,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first. The short version:
   ([`.github/CODEOWNERS`](.github/CODEOWNERS)); a later push dismisses that approval, so it always
   refers to the final code. Direct pushes, force pushes and branch deletion are rejected.
 - **A pull request must pass three checks** — `ruff check backend`, `pytest backend/tests`,
-  `npm run build` — and CI runs the same three.
+  `npm run build` — and the required `backend` and `frontend` CI jobs run the same three.
 - **The privacy rules are not negotiable.** The vault original never leaves the machine, the only
   upload is the 320 px EXIF-stripped copy in `backend/reverse_image.py`, there is no cloud or paid
   API, no logins, and no captcha solving.

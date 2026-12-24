@@ -107,6 +107,16 @@ cat >"$body" <<JSON
     { "type": "deletion" },
     { "type": "non_fast_forward" },
     {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "required_status_checks": [
+          { "context": "backend" },
+          { "context": "frontend" }
+        ]
+      }
+    },
+    {
       "type": "pull_request",
       "parameters": {
         "required_approving_review_count": 1,
@@ -141,7 +151,6 @@ Two things only the browser can do:
   * Settings → Code security → Private vulnerability reporting → Enable
   * Settings → General → Features → Discussions, if you want a Q&A space
 
-Once .github/workflows/ci.yml has run green at least once, you can make those
-checks required by adding a "required_status_checks" rule to the ruleset with
-"checks": [{"context": "backend"}, {"context": "frontend"}].
+A pull request now also has to be green: the "backend" and "frontend" jobs from
+.github/workflows/ci.yml are required checks.
 EOF

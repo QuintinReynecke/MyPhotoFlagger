@@ -60,6 +60,9 @@ in `backend/tests/test_reverse_image.py`.
 - One approving review from a code owner (`.github/CODEOWNERS`) is required, and
   a new push dismisses the old approval, so an approval always refers to the code
   that is actually being merged.
+- The `backend` and `frontend` jobs from `.github/workflows/ci.yml` must pass.
+  They run the same three checks listed above, so a green pull request is one an
+  owner can read quickly.
 - Merging is done with squash or a merge commit by an owner. Do not merge your
   own pull request.
 
