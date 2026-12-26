@@ -58,8 +58,10 @@ you remain the decision maker.
 - **Your child's photo never leaves the machine.** The only outbound requests are (a) the public
   pages you asked it to scan, (b) a text search for the words you typed, asked of every engine in
   `text_pivot_engines` (DuckDuckGo, Bing, or your own local SearXNG), and (c) a reverse-image
-  search, which is off unless you switch it on and then sends only a 320 px copy with its metadata
-  stripped. The original file is never uploaded.
+  search, which is **on by default** and sends only a 320 px copy with its metadata stripped to
+  Google Lens and Yandex — never the original, and never a photo you did not add to the vault. If
+  you want nothing to leave at all, switch it off in Settings → Finding copies anywhere on the web;
+  the app then searches only the sites you saved and the ones your words lead to.
 - **No login, no session.** KidGuard never signs in, never stores cookies and never accepts a
   session file. What a logged-out visitor cannot see, it reports as a partial scan instead of
   pretending otherwise.
