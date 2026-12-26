@@ -209,6 +209,61 @@ def test_a_refused_engine_does_not_stop_the_others(monkeypatch):
     assert statuses == {"duckduckgo": "refused", "bing": "ok"}
 
 
+def test_an_ignored_site_operator_still_yields_the_platform_pages(monkeypatch):
+    """Bing drops `site:`; the words are asked again and only that host is kept."""
+
+    asked: list[str] = []
+
+    def bing(query, *, limit=20):
+        asked.append(query)
+        if "site:" in query:
+            return [{"url": "https://news.example/lincoln", "title": "Sports day"}]
+        return [
+            {"url": "https://m.facebook.com/school/posts/1", "title": "Sports day"},
+            {"url": "https://news.example/lincoln", "title": "Sports day"},
+        ]
+
+    monkeypatch.setattr(text_pivot, "search_bing", bing)
+    report = text_pivot.discover(
+        "sports day site:facebook.com", settings={"text_pivot_engines": "bing"}
+    )
+
+    assert asked == ["sports day site:facebook.com", "sports day"]
+    assert [item["url"] for item in report["results"]] == [
+        "https://m.facebook.com/school/posts/1"
+    ]
+
+
+def test_a_honoured_site_operator_costs_only_one_search(monkeypatch):
+    asked: list[str] = []
+
+    def bing(query, *, limit=20):
+        asked.append(query)
+        return [{"url": "https://www.facebook.com/school", "title": "Sports day"}]
+
+    monkeypatch.setattr(text_pivot, "search_bing", bing)
+    report = text_pivot.discover(
+        "sports day site:facebook.com", settings={"text_pivot_engines": "bing"}
+    )
+
+    assert asked == ["sports day site:facebook.com"]
+    assert [item["url"] for item in report["results"]] == [
+        "https://www.facebook.com/school"
+    ]
+
+
+def test_pages_from_other_sites_never_answer_a_platform_query(monkeypatch):
+    def bing(query, *, limit=20):
+        return [{"url": "https://news.example/lincoln", "title": "Sports day"}]
+
+    monkeypatch.setattr(text_pivot, "search_bing", bing)
+    report = text_pivot.discover(
+        "sports day site:instagram.com", settings={"text_pivot_engines": "bing"}
+    )
+
+    assert report["results"] == []
+
+
 def test_an_engine_that_ignores_the_words_is_not_used(monkeypatch):
     """Bing answered 'Abraham Lincoln 1860 photograph' with pages about 'Abraham'."""
 

@@ -227,6 +227,44 @@ def _unwrap_bing(href: str) -> str:
         return ""
 
 
+def _on_site(url: str, domain: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    domain = domain.lower()
+    if domain.startswith("www."):
+        domain = domain[4:]
+    return host == domain or host.endswith("." + domain)
+
+
+def _search_platform(
+    engine_key: str,
+    query: str,
+    settings: dict[str, Any],
+    limit: int,
+) -> list[dict[str, str]]:
+    """Ask for one platform's pages, and keep only that platform's pages.
+
+    Two things go wrong with `site:` operators. An engine sometimes ignores the
+    operator and answers with pages from anywhere, which would spend the scan
+    budget on sites the parent never named; and it sometimes honours it for only
+    part of the list, so a genuine platform page is thrown away with the rest.
+    The first is answered by filtering on the host, the second by asking the same
+    words again without the operator when nothing on the platform came back.
+    """
+    found = _search_with(engine_key, query, settings, limit)
+    site = _SITE_OPERATOR.search(query)
+    if site is None:
+        return found
+    domain = site.group(0).split(":", 1)[1]
+    on_site = [item for item in found if _on_site(item["url"], domain)]
+    if on_site:
+        return on_site
+    words = _SITE_OPERATOR.sub(" ", query).strip()
+    if not words:
+        return []
+    retry = _search_with(engine_key, words, settings, limit)
+    return [item for item in retry if _on_site(item["url"], domain)]
+
+
 def query_tokens(query: str) -> list[str]:
     """The words that must show up in a result for the search to be about it."""
     cleaned = _SITE_OPERATOR.sub(" ", query or "").lower()
@@ -347,14 +385,14 @@ def discover_queries(
         ignored: list[str] = []
         for query in queries:
             try:
-                found = _search_with(engine["key"], query, settings, limit)
+                found = _search_platform(engine["key"], query, settings, limit)
             except SearchRefused as exc:
                 refused.append(str(exc))
                 continue
             except Exception as exc:
                 refused.append(f"{type(exc).__name__}: {exc}")
                 continue
-            if not results_are_relevant(query, found):
+            if not results_are_relevant(_SITE_OPERATOR.sub(" ", query), found):
                 ignored.append(query)
                 continue
             for item in found:
