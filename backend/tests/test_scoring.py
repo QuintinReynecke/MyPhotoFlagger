@@ -132,6 +132,59 @@ def test_gated_face_does_not_block_a_hash_match():
 
 
 # --------------------------------------------------------------------------- #
+# pHash collisions that PDQ contradicts
+# --------------------------------------------------------------------------- #
+def _hash_only_analysis(phash: int, pdq: str) -> vision_engine.ImageAnalysis:
+    return vision_engine.ImageAnalysis(
+        path="found.jpg",
+        width=800,
+        height=800,
+        phash=phash,
+        pdq=pdq,
+        faces=[],
+        phash_variants={"original": phash},
+    )
+
+
+def _portrait_entry() -> dict:
+    entry = _entry(1, [])
+    entry["phash"] = "0000000000000000"
+    entry["phashes"] = [0]
+    entry["pdq"] = "00" * 32
+    return entry
+
+
+def test_a_layout_collision_is_not_reported_as_a_leak():
+    """A street map sat 16 bits from a portrait on pHash and 128 apart on PDQ."""
+    analysis = _hash_only_analysis(0xFFFF, "ff" * 32)
+    assert vision_engine.match_analysis(analysis, [_portrait_entry()], SETTINGS) is None
+
+
+def test_a_confirming_face_keeps_a_hash_match_pdq_disagrees_with():
+    vector = _vector(3)
+    entry = _portrait_entry()
+    entry["embeddings"] = [
+        {"vector": vector, "det_score": 0.9, "model_id": "insightface:buffalo_s", "dim": 512}
+    ]
+    analysis = _hash_only_analysis(0xFFFF, "ff" * 32)
+    analysis.faces = [_face(vector)]
+
+    match = vision_engine.match_analysis(analysis, [entry], SETTINGS)
+
+    assert match is not None
+    assert match["face_similarity"] == pytest.approx(1.0, abs=1e-3)
+
+
+def test_a_real_re_encode_still_matches_on_hash():
+    """Genuine copies stayed under 96 PDQ bits in the field."""
+    analysis = _hash_only_analysis(0x0003, "00" * 30 + "ff")
+    match = vision_engine.match_analysis(analysis, [_portrait_entry()], SETTINGS)
+
+    assert match is not None
+    assert match["match_type"] in {"exact", "edited"}
+
+
+# --------------------------------------------------------------------------- #
 # Set scoring and runner-up margin
 # --------------------------------------------------------------------------- #
 def test_margin_is_best_minus_runner_up_across_vault_photos():

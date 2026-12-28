@@ -65,6 +65,12 @@ EMBEDDING_SIZE = 512
 # images contain a face, a hash match below this similarity is treated as a
 # coincidence instead of a leak.
 FACE_CONFLICT_THRESHOLD = 0.25
+# pHash collides on busy, high-contrast layouts: a street map, a wall of
+# thumbnails and a logo all sat within 16 bits of a portrait in the field. PDQ
+# does not, so a pHash hit that PDQ contradicts by more than this many bits — and
+# that no face confirms — is treated as a collision rather than a leak. Genuine
+# re-encodes and crops seen in the field stayed at or below 96 bits.
+PDQ_VETO_BITS = 100
 # Smallest face crop (pixels) we bother embedding; below this accuracy collapses.
 MIN_FACE_PIXELS = 48
 
@@ -703,6 +709,16 @@ def _vault_hashes(entry: dict[str, Any]) -> list[int]:
         return []
 
 
+def _face_confirms(
+    per_entry: Iterable[dict[str, Any]], photo_id: int, threshold: float
+) -> bool:
+    """Did a scored face confirm this particular vault photo?"""
+    return any(
+        stat["vault_photo_id"] == photo_id and stat["max_sim"] >= threshold
+        for stat in per_entry
+    )
+
+
 def _hash_match(
     analysis: ImageAnalysis, entry: dict[str, Any]
 ) -> tuple[int, str] | None:
@@ -897,6 +913,18 @@ def match_analysis(
 
     phash_hit = best_hash is not None and best_hash[0] <= hash_threshold
     pdq_hit = best_pdq is not None and best_pdq[0] / PDQ_BITS <= PDQ_MATCH_THRESHOLD
+
+    if phash_hit and best_hash is not None:
+        # A close pHash means "same layout", not "same picture". When PDQ — which
+        # survives re-encoding and cropping — says the images differ by more than
+        # PDQ_VETO_BITS and no face ties them together, the pair is a coincidence.
+        chosen_pdq = pdq_distance(analysis.pdq, best_hash[2].get("pdq"))
+        if (
+            chosen_pdq is not None
+            and chosen_pdq > PDQ_VETO_BITS
+            and not _face_confirms(per_entry, best_hash[2]["id"], face_threshold)
+        ):
+            phash_hit = False
 
     if phash_hit or pdq_hit:
         # pHash says "same file" most precisely; PDQ reaches edits pHash misses.
