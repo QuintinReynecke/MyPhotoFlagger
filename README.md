@@ -331,11 +331,12 @@ and all of them keep the photos on your machine:
 
 The archived copy is why a Facebook or Instagram profile can be read at all without an account. It
 is not a bypass: archive.org serves the same public page to everyone, and the scanner asks for a
-page address, nothing more. Every finding that came from a capture says so — the log line reads
-`Checked the archived copy — the live page is behind a login wall`, and the page address stored with
-the finding is the archive's own timestamped URL, which cannot quietly change under you later. Turn
-the whole route off in *Sites & settings → Permission to fetch* if you would rather no third party
-was asked anything.
+page address, nothing more. Every scan that used it says so in the log — `Instagram showed nothing
+public — opening the archived copy from archive.org instead`, followed by `Checked the archived copy
+— the live page is behind a login wall.` The page address stored with the finding is the archive's
+own timestamped URL, so the evidence still resolves long after Instagram's signed CDN link has
+expired. Turn the whole route off in *Sites & settings → Permission to fetch* if you would rather no
+third party was asked anything.
 
 A scan that hits a wall says so in plain words — `Login wall encountered - partial scan` — and the
 coverage report inside every evidence bundle repeats it, so a finding never claims more than it did.
