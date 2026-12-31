@@ -335,7 +335,13 @@ and all of them keep the photos on your machine:
 | **Saved page** (`.html`, `.mhtml`, `.zip`) | Scores a page you saved with Ctrl+S, without any network request at all | Only what your browser saved |
 | **Paste an image address** (Watchlist scan) | Downloads that one public image and runs the same pHash and face comparison | Only the picture you point it at |
 
-The archived copy is why a Facebook or Instagram profile can be read at all without an account. It
+The archived copy is why a Facebook or Instagram profile can be read at all without an account —
+and it is also what saves a page that answers with plenty of pictures that are all thumbnails. A
+logged-out Facebook grid can hand over ninety 206 px thumbnails: enough to look like a good read,
+useless for a face, because a face has to be about 64 px across before it can be compared honestly.
+When a page shows faces but not one of them is big enough to judge, the scanner opens the archived
+copy of the same page (archive.org keeps the uploads at full size) and says so in the log. If even
+that fails, the page is marked *partial* with a plain sentence rather than a silent zero. It
 is not a bypass: archive.org serves the same public page to everyone, and the scanner asks for a
 page address, nothing more. Every scan that used it says so in the log — `Instagram showed nothing
 public — opening the archived copy from archive.org instead`, followed by `Checked the archived copy

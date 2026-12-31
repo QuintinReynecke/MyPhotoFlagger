@@ -167,6 +167,44 @@ def test_a_plain_website_never_gets_the_fallback(monkeypatch):
     assert calls == []
 
 
+def test_a_page_of_thumbnails_also_gets_the_archived_copy():
+    """Ninety 206px thumbnails is not a look at the profile: no face survives it."""
+    import scanner
+
+    facebook = platforms.PLATFORMS["facebook"]
+    live = platforms.Attempt(url="https://www.facebook.com/NASA/photos", tier="photos")
+    assert (
+        scanner.Scanner._should_try_archive(facebook, live, 92, thumbnails_only=True)
+        is True
+    )
+    assert (
+        scanner.Scanner._should_try_archive(facebook, live, 92, thumbnails_only=False)
+        is False
+    ), "a page with usable pictures is not worth a second fetch"
+
+    archived = platforms.Attempt(url=SNAPSHOT, tier="archive")
+    assert (
+        scanner.Scanner._should_try_archive(facebook, archived, 92, thumbnails_only=True)
+        is False
+    ), "the archive is the second opinion, never a loop"
+
+    blog = platforms.PLATFORMS["web"]
+    web_attempt = platforms.Attempt(url="https://example.com/blog", tier="public")
+    assert (
+        scanner.Scanner._should_try_archive(blog, web_attempt, 0, thumbnails_only=True)
+        is False
+    ), "archive.org is only consulted for the platforms it actually mirrors"
+
+
+def test_a_thumbnail_page_says_why_no_face_was_judged():
+    import scanner
+
+    note = scanner.Scanner._thumbnail_page_note("Facebook", 12)
+    assert "12 face(s)" in note
+    assert "64 pixels" in note
+    assert "thumbnail-sized" in note
+
+
 def test_an_image_is_repaired_to_its_own_capture_timestamp(monkeypatch):
     """The page's crawl stamp often has no capture of the image itself."""
     original = "https://scontent-iad3-2.cdninstagram.com/v/t51/919504392_n.jpg?stp=dst-jpg"

@@ -30,6 +30,11 @@ React/Vite/Tailwind dashboard. Nothing may leave the machine: no cloud APIs, no 
 - `backend/scanner.py` — `STUB_PLATFORMS`/`STUB_IMAGE_LIMIT` flag a logged-out Facebook/Instagram
   stub (fewer than 25 images) as "not a real look", counted in `login_walls` and carried into the
   scan summary, so a clamped IP never reads as a clean profile.
+- **Thumbnail pages get a second look.** `_should_try_archive(...)` fires on `checked <
+  STUB_IMAGE_LIMIT` *or* `thumbnails_only`, where the page loop measures that flag as "faces were
+  gated out and not one was scored" (206 px Facebook thumbnails cannot pass `face_min_pixels=64`).
+  A page that ends that way is marked `partial` with `_thumbnail_page_note(...)` instead of a
+  silent zero: ninety thumbnails must never read as a clean scan.
 - `backend/archive.py` — the archive.org fallback for walled pages: `snapshot_for()` finds the
   closest capture, `media_url()` rewrites live CDN images to `/web/<stamp>im_/<orig>` (signed CDN
   links expire in minutes; the archived copy does not), `repair_media()` re-resolves an image to its

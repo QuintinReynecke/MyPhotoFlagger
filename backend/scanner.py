@@ -635,7 +635,11 @@ class Scanner:
 
     @staticmethod
     def _should_try_archive(
-        platform: platforms.Platform, attempt: platforms.Attempt, checked: int
+        platform: platforms.Platform,
+        attempt: platforms.Attempt,
+        checked: int,
+        *,
+        thumbnails_only: bool = False,
     ) -> bool:
         """A handful of pictures is a stub, not a look at the profile.
 
@@ -643,15 +647,32 @@ class Scanner:
         the content missing. When that happens, the archived copy of the same page
         usually holds the real thing — and its pictures are stored by archive.org,
         so they do not expire between discovery and download.
+
+        A page can also answer with plenty of pictures that are all thumbnails.
+        Ninety pictures at 206px look like a good read and are worth nothing for a
+        face: the archived copy keeps the uploads at full size, so it is the only
+        way to judge a face there.
         """
         return (
             platform.key in platforms.ARCHIVE_FALLBACK
             and attempt.tier != "archive"
-            and checked < STUB_IMAGE_LIMIT
+            and (checked < STUB_IMAGE_LIMIT or thumbnails_only)
+        )
+
+    @staticmethod
+    def _thumbnail_page_note(platform_name: str, faces: int) -> str:
+        return (
+            f"{platform_name}: {faces} face(s) were visible here but none were big "
+            "enough to compare — the site serves thumbnail-sized pictures, and a face "
+            "needs roughly 64 pixels across to be judged."
         )
 
     def _archive_attempt(
-        self, entry_url: str, platform: platforms.Platform
+        self,
+        entry_url: str,
+        platform: platforms.Platform,
+        *,
+        why: str = "showed nothing public",
     ) -> platforms.Attempt | None:
         """Last resort for a page that only shows a login wall.
 
@@ -667,7 +688,7 @@ class Scanner:
             return None
         self.log(
             "info",
-            f"{platform.name} showed nothing public — opening the archived copy "
+            f"{platform.name} {why} — opening the archived copy "
             f"from archive.org instead ({snapshot[:90]})",
         )
         return platforms.Attempt(
@@ -739,8 +760,14 @@ class Scanner:
                     if archived is not None:
                         attempts.insert(index + 1, archived)
                 wall_limits_scan = False
+                faces_scored_before = self.outcome.faces_scored
+                faces_gated_before = self.outcome.faces_gated_out
                 found, checked_now, message, login_wall, failed = self._scan_attempt(
                     context, entry, platform, attempt, label
+                )
+                thumbnails_only = (
+                    self.outcome.faces_scored == faces_scored_before
+                    and self.outcome.faces_gated_out > faces_gated_before
                 )
                 opened += 1
                 failures += int(failed)
@@ -767,8 +794,18 @@ class Scanner:
                     break
                 if checked_now:
                     success_wall = wall_limits_scan
-                    if self._should_try_archive(platform, attempt, checked):
-                        archived = self._archive_attempt(entry_url, platform)
+                    if self._should_try_archive(
+                        platform, attempt, checked, thumbnails_only=thumbnails_only
+                    ):
+                        archived = self._archive_attempt(
+                            entry_url,
+                            platform,
+                            why=(
+                                "only served thumbnail-sized pictures"
+                                if thumbnails_only
+                                else "showed nothing public"
+                            ),
+                        )
                         if archived is not None:
                             # Try it next: the page that just answered is the one
                             # that was walled, so there is nothing to gain by
@@ -862,6 +899,20 @@ class Scanner:
                     f"{seen['candidates_found']} picture(s) were offered but none could "
                     "be fetched and scored — this was not a real look at the page."
                 )
+                self.outcome.warnings.append(note)
+                self.outcome.notes.append(note)
+                messages.append(note)
+                self.log("warn", f"{label}: {note}")
+
+            if (
+                status == "complete"
+                and seen["faces_detected"] > 0
+                and seen["faces_scored"] == 0
+            ):
+                # Plenty of pictures, not one usable face: the site handed over
+                # thumbnails, so the page was not really read for faces.
+                status = "partial"
+                note = self._thumbnail_page_note(platform.name, seen["faces_detected"])
                 self.outcome.warnings.append(note)
                 self.outcome.notes.append(note)
                 messages.append(note)
