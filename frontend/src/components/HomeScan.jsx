@@ -3,7 +3,7 @@ import { api, formatDateTime } from "../api";
 import { INTAKE_EVENT, intakePhotos } from "../intake";
 import MatchReviewTable from "./MatchReviewTable";
 import SourceChecklist from "./SourceChecklist";
-import { Badge, Button, Icon, useToast } from "./ui";
+import { Badge, Button, Icon, Modal, Spinner, useToast } from "./ui";
 
 /* The whole product in two steps: put a photo in, press Scan. Everything else
    on this screen exists to answer "did it actually look?" and "what did it
@@ -98,6 +98,9 @@ export default function HomeScan({ onMatchFound, onOpenSavedSites }) {
   const [starting, setStarting] = useState(false);
   const [dropping, setDropping] = useState(false);
   const [resultsKey, setResultsKey] = useState(0);
+  const [findings, setFindings] = useState({ pending: 0, verified: 0 });
+  const [clearOpen, setClearOpen] = useState(false);
+  const [clearBusy, setClearBusy] = useState(false);
   const fileInput = useRef(null);
   const saveTimer = useRef(null);
   const runningRef = useRef(false);
@@ -109,6 +112,18 @@ export default function HomeScan({ onMatchFound, onOpenSavedSites }) {
     try {
       const body = await api.get("/api/vault");
       setPhotos(body.photos || []);
+    } catch {
+      /* server may still be starting */
+    }
+  }, []);
+
+  const loadFindings = useCallback(async () => {
+    try {
+      const body = await api.get("/api/stats");
+      setFindings({
+        pending: body.pending_matches || 0,
+        verified: body.verified_matches || 0,
+      });
     } catch {
       /* server may still be starting */
     }
@@ -150,19 +165,24 @@ export default function HomeScan({ onMatchFound, onOpenSavedSites }) {
   useEffect(() => {
     loadPhotos();
     loadStatus();
-    const interval = window.setInterval(loadStatus, 2000);
+    loadFindings();
+    const interval = window.setInterval(() => {
+      loadStatus();
+      loadFindings();
+    }, 2000);
     return () => window.clearInterval(interval);
-  }, [loadPhotos, loadStatus]);
+  }, [loadPhotos, loadStatus, loadFindings]);
 
   useEffect(() => {
     const onIntake = () => {
       loadPhotos();
       loadStatus();
+      loadFindings();
       setResultsKey((value) => value + 1);
     };
     window.addEventListener(INTAKE_EVENT, onIntake);
     return () => window.removeEventListener(INTAKE_EVENT, onIntake);
-  }, [loadPhotos, loadStatus]);
+  }, [loadPhotos, loadStatus, loadFindings]);
 
   const saveKeywords = useCallback((value) => {
     setKeywords(value);
@@ -245,23 +265,84 @@ export default function HomeScan({ onMatchFound, onOpenSavedSites }) {
     }
   }, [toast]);
 
+  const clearPreviousSearch = useCallback(async () => {
+    setClearBusy(true);
+    try {
+      const body = await api.post("/api/search/reset");
+      setClearOpen(false);
+      setStatus(body.status || null);
+      setResultsKey((value) => value + 1);
+      await loadPhotos();
+      await loadFindings();
+      onMatchFound?.();
+      const bits = [];
+      if (body.cleared)
+        bits.push(
+          `${body.cleared} finding${body.cleared === 1 ? "" : "s"} and their proof`,
+        );
+      if (body.photos_cleared)
+        bits.push(
+          `${body.photos_cleared} photo${body.photos_cleared === 1 ? "" : "s"} from the photo list`,
+        );
+      toast.push(
+        bits.length
+          ? `Cleared ${bits.join(", and ")}.`
+          : "There was nothing left to clear.",
+        "success",
+      );
+    } catch (error) {
+      toast.push(`Could not clear: ${error.message}`, "error");
+    } finally {
+      setClearBusy(false);
+    }
+  }, [loadFindings, loadPhotos, onMatchFound, toast]);
+
   const hasRun = Boolean(status?.scan_id) || status?.state === "finished";
+  const foundTotal = findings.pending + findings.verified;
+  const clearDetail = [
+    foundTotal
+      ? `${foundTotal} finding${foundTotal === 1 ? "" : "s"} (verified ones included) and the screenshots saved with them`
+      : null,
+    photos.length
+      ? `the ${photos.length} photo${photos.length === 1 ? "" : "s"} in the photo list`
+      : null,
+    "the images you dismissed",
+  ]
+    .filter(Boolean)
+    .join(", ")
+    .replace(/, ([^,]*)$/, " and $1");
+  const clearable =
+    foundTotal > 0 || Boolean(status?.scan_id) || photos.length > 0;
   const queries = status?.queries || [];
 
   return (
     <div className="space-y-5">
-      <div>
-        <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-ink-faint">
-          Two steps
-        </p>
-        <h1 className="mt-1 font-display text-3xl tracking-tight text-ink">
-          Find public photos of your child
-        </h1>
-        <p className="mt-2 max-w-2xl text-sm leading-relaxed text-ink-soft">
-          Add one clear photo, then scan. KidGuard checks the public web for
-          pictures that match it and shows you exactly what it found, so you can
-          judge for yourself.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-ink-faint">
+            Two steps
+          </p>
+          <h1 className="mt-1 font-display text-3xl tracking-tight text-ink">
+            Find public photos of your child
+          </h1>
+          <p className="mt-2 max-w-2xl text-sm leading-relaxed text-ink-soft">
+            Add one clear photo, then scan. KidGuard checks the public web for
+            pictures that match it and shows you exactly what it found, so you
+            judge for yourself.
+          </p>
+        </div>
+        {clearable ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            icon="trash"
+            onClick={() => setClearOpen(true)}
+            disabled={running || clearBusy}
+            title="Remove everything the last search produced: findings, proof and photos"
+          >
+            Clear everything
+          </Button>
+        ) : null}
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
@@ -327,6 +408,19 @@ export default function HomeScan({ onMatchFound, onOpenSavedSites }) {
               Choose a file
             </Button>
           </div>
+
+          {photos.length > 1 ? (
+            <div className="mt-2 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setClearOpen(true)}
+                disabled={running || clearBusy}
+                className="text-[11px] font-semibold text-ink-faint underline decoration-dotted underline-offset-2 hover:text-alert"
+              >
+                Remove all {photos.length} photos
+              </button>
+            </div>
+          ) : null}
 
           <PhotoStrip photos={photos} onRemove={removePhoto} busy={uploading} />
 
@@ -444,6 +538,33 @@ export default function HomeScan({ onMatchFound, onOpenSavedSites }) {
         </section>
       </div>
 
+      <Modal
+        open={clearOpen}
+        onClose={() => (clearBusy ? null : setClearOpen(false))}
+        title="Clear everything from the previous search?"
+        description={`Everything the last search produced goes: ${clearDetail}. The scan report above goes back to blank, and you will need to add a photo again before the next scan. Your saved sites and settings stay.`}
+        footer={
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button
+              variant="ghost"
+              onClick={() => setClearOpen(false)}
+              disabled={clearBusy}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              icon="trash"
+              disabled={clearBusy}
+              onClick={clearPreviousSearch}
+            >
+              Clear everything
+            </Button>
+            {clearBusy ? <Spinner className="size-4 text-brand" /> : null}
+          </div>
+        }
+      />
+
       <section className="space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-2">
           <div>
@@ -452,6 +573,17 @@ export default function HomeScan({ onMatchFound, onOpenSavedSites }) {
               Check each one yourself, then keep it or dismiss it.
             </p>
           </div>
+          {foundTotal ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon="trash"
+              onClick={() => setClearOpen(true)}
+              disabled={running || clearBusy}
+            >
+              Clear {foundTotal} finding{foundTotal === 1 ? "" : "s"}
+            </Button>
+          ) : null}
         </div>
         <MatchReviewTable key={resultsKey} onChanged={onMatchFound} embedded />
       </section>

@@ -1436,6 +1436,14 @@ def clear_matches(*, keep_verified: bool = False) -> list[dict[str, Any]]:
     return rows
 
 
+def clear_dismissals() -> int:
+    """Forget every image the parent dismissed, so a later scan can flag it again."""
+    with connect() as conn:
+        total = int(conn.execute("SELECT COUNT(*) FROM dismissed").fetchone()[0])
+        conn.execute("DELETE FROM dismissed")
+    return total
+
+
 def delete_match(match_id: int) -> dict[str, Any] | None:
     match = get_match(match_id)
     if not match:

@@ -1309,6 +1309,55 @@ def clear_matches(payload: ClearMatches) -> dict[str, Any]:
     return {"cleared": len(removed), "remaining": remaining}
 
 
+@app.post("/api/search/reset")
+def reset_search() -> dict[str, Any]:
+    """Leave the app as it was before the last search — all of it, or nothing.
+
+    One button, no choices: the findings (verified ones included) and the proof
+    saved with them, the photos in the photo list, the images the parent
+    dismissed, and the report the scan screen shows. Only that: saved sites and
+    settings are choices about how to search, not things a search produced.
+    """
+    if discovery_module.discovery_manager.is_running():
+        raise HTTPException(
+            status_code=409,
+            detail="A scan is running. Press Stop, then clear.",
+        )
+    removed = database.clear_matches()
+    for match in removed:
+        evidence.remove_evidence(match)
+    photos_removed = _delete_every_vault_photo()
+    dismissed = database.clear_dismissals()
+    discovery_module.discovery_manager.reset()
+    evidence.clear_scratch_files()
+    return {
+        "cleared": len(removed),
+        "photos_cleared": photos_removed,
+        "dismissed_cleared": dismissed,
+        "remaining": len(database.list_matches(status="all")),
+        "status": scan_all_module.status(),
+    }
+
+
+def _delete_every_vault_photo() -> int:
+    """Empty the photo list, files included, so the next search starts fresh."""
+    findings: dict[int, list[dict[str, Any]]] = {}
+    for match in database.list_matches(status="all", include_hidden=True):
+        findings.setdefault(int(match["vault_photo_id"]), []).append(match)
+    removed = 0
+    for photo in database.list_vault_photos():
+        for match in findings.get(int(photo["id"]), []):
+            evidence.remove_evidence(match)
+        for stale in paths.thumb_cache_dir().glob(f"vault_{photo['id']}_*.jpg"):
+            stale.unlink(missing_ok=True)
+        if database.delete_vault_photo(photo["id"]):
+            source = paths.from_rel(photo["rel_path"])
+            if source and source.exists():
+                source.unlink(missing_ok=True)
+            removed += 1
+    return removed
+
+
 @app.delete("/api/matches/{match_id}")
 def delete_match(match_id: int) -> dict[str, Any]:
     match = database.get_match(match_id)

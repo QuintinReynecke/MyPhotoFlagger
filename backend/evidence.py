@@ -589,6 +589,27 @@ def clear_pending_findings() -> int:
     return removed
 
 
+def clear_scratch_files() -> int:
+    """Delete what a finished search left behind, so a reset is a clean slate.
+
+    Only scratch space: the downloaded candidates in ``tmp_scan`` and any
+    screenshots in ``evidence/pending`` that no remaining finding points at.
+    Verified evidence lives in its own locked folder and is never touched here.
+    """
+    removed = 0
+    for directory in (paths.tmp_scan_dir(), paths.pending_evidence_dir()):
+        if not directory.exists():
+            continue
+        for path in directory.rglob("*"):
+            if path.is_file():
+                try:
+                    path.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+    return removed
+
+
 def remove_evidence(match: dict[str, Any]) -> None:
     target_dir = paths.verified_evidence_dir() / f"match_{int(match['id'])}"
     if target_dir.exists():

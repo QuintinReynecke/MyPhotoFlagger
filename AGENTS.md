@@ -258,8 +258,13 @@ Flow: `POST /api/scan/all` → `DiscoveryManager` (thread) → discovery propose
   *Clear all* stays cleared across restarts; `clear_all()` also drops saved watchlist links.
 - **Clearing findings is not clearing memory.** `POST /api/matches/clear` deletes match rows and
   their evidence copies (through `evidence.remove_evidence`) but leaves the `dismissed` table
-  alone: a false positive the parent already ruled on stays ignored. `keep_verified` protects the
-  locked `verified` evidence.
+  alone: a false positive the parent already ruled on stays ignored. The dashboard always sends
+  `keep_verified: false` — a clear is all-or-nothing, so no half-list is left behind.
+- **`POST /api/search/reset` is the full broom** behind the scan page's *Clear everything*: findings
+  (verified included), `evidence.remove_evidence` for each, every vault photo via
+  `_delete_every_vault_photo`, `database.clear_dismissals()`, `discovery_manager.reset()` and
+  `evidence.clear_scratch_files()`. It refuses with 409 mid-scan, and deliberately keeps the roster
+  and settings: those are how to search, not what a search produced.
 - **Roster health is written by the scanner, not by the UI** — `sources.record_outcome(source)` runs
   for every page the scanner finishes (matched by `site_id`, then by URL, then by platform key) and
   `sources.record_engines(runs)` fills the Internet row. Statuses are derived in

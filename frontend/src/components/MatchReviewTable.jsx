@@ -149,10 +149,10 @@ export default function MatchReviewTable({ onChanged, highlightId, embedded = fa
     );
   };
 
-  const clearFindings = async (keepVerified) => {
+  const clearFindings = async () => {
     setClearBusy(true);
     try {
-      const body = await api.post("/api/matches/clear", { keep_verified: keepVerified });
+      const body = await api.post("/api/matches/clear", { keep_verified: false });
       await load();
       setSelected([]);
       setClearOpen(false);
@@ -271,23 +271,18 @@ export default function MatchReviewTable({ onChanged, highlightId, embedded = fa
         open={clearOpen}
         onClose={() => (clearBusy ? null : setClearOpen(false))}
         title="Clear the findings list?"
-        description={`${counts.all} finding${counts.all === 1 ? "" : "s"} will be removed, together with the screenshots and image copies saved as proof. Your photos, the site list and the images you dismissed stay as they are.`}
+        description={`All ${counts.all} finding${counts.all === 1 ? "" : "s"} go, verified ones included, together with the screenshots and image copies saved as proof. Export a bundle first if you want a copy of a verified leak. The photos in your photo list, the site list and the images you dismissed stay as they are.`}
         footer={
           <div className="flex flex-wrap items-center justify-end gap-2">
             <Button variant="ghost" onClick={() => setClearOpen(false)} disabled={clearBusy}>
               Cancel
             </Button>
-            {counts.verified ? (
-              <Button
-                variant="secondary"
-                icon="flag"
-                disabled={clearBusy}
-                onClick={() => clearFindings(true)}
-              >
-                Keep {counts.verified} verified leak{counts.verified === 1 ? "" : "s"}
-              </Button>
-            ) : null}
-            <Button variant="danger" icon="trash" disabled={clearBusy} onClick={() => clearFindings(false)}>
+            <Button
+              variant="danger"
+              icon="trash"
+              disabled={clearBusy}
+              onClick={clearFindings}
+            >
               Clear {counts.all} finding{counts.all === 1 ? "" : "s"}
             </Button>
             {clearBusy ? <Spinner className="size-4 text-brand" /> : null}

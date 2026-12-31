@@ -510,6 +510,69 @@ def test_clearing_can_keep_the_verified_leaks(client):
     assert statuses == ["verified"]
 
 
+def test_resetting_a_search_clears_everything_it_produced(client):
+    match = _stored_match("pending", "https://example.com/a.jpg")
+    verified = _stored_match("verified", "https://example.com/b.jpg")
+    proof = paths.pending_evidence_dir() / f"match_{match['id']}.jpg"
+    proof.parent.mkdir(parents=True, exist_ok=True)
+    proof.write_bytes(b"proof")
+    database.update_match(match["id"], image_rel=paths.to_rel(proof))
+    locked = paths.verified_evidence_dir() / f"match_{verified['id']}"
+    locked.mkdir(parents=True, exist_ok=True)
+    (locked / "report.txt").write_text("locked proof")
+    photo = database.get_vault_photo(int(match["vault_photo_id"]))
+    photo_file = paths.from_rel(photo["rel_path"])
+    photo_file.parent.mkdir(parents=True, exist_ok=True)
+    photo_file.write_bytes(b"child")
+    database.add_dismissal(
+        match_id=int(verified["id"]),
+        vault_photo_id=int(verified["vault_photo_id"]),
+        found_phash="0000000000000001",
+        image_url="https://example.com/b.jpg",
+        page_url="https://example.com/gallery",
+    )
+    scratch = paths.tmp_scan_dir() / "candidate_9.jpg"
+    scratch.parent.mkdir(parents=True, exist_ok=True)
+    scratch.write_bytes(b"candidate")
+
+    body = client.post("/api/search/reset").json()
+
+    assert body["cleared"] == 2, "verified findings go too — this is not selective"
+    assert body["remaining"] == 0
+    assert body["photos_cleared"] == 2
+    assert database.ignored_hash_count() == 0, "dismissals are forgotten too"
+    assert body["status"]["state"] == "idle", "the old report must not survive"
+    assert client.get("/api/matches?status=all").json()["matches"] == []
+    assert client.get("/api/vault").json()["photos"] == []
+    assert not proof.exists()
+    assert not locked.exists(), "locked verified evidence goes with the finding"
+    assert not photo_file.exists()
+    assert not scratch.exists(), "downloaded candidates are scratch, not evidence"
+
+
+def test_a_reset_keeps_the_sites_and_settings(client):
+    before = client.get("/api/sources").json()["sources"]
+    client.put("/api/settings", json={"face_similarity_threshold": 0.62})
+    client.post("/api/search/reset")
+
+    after = client.get("/api/settings").json()
+    assert after["face_similarity_threshold"] == 0.62
+    assert client.get("/api/sources").json()["sources"] == before, (
+        "a search is not a reason to lose the site list"
+    )
+
+
+def test_a_reset_is_refused_while_a_scan_is_running(client, monkeypatch):
+    import discovery
+
+    monkeypatch.setattr(
+        discovery.discovery_manager, "is_running", lambda: True, raising=False
+    )
+    response = client.post("/api/search/reset")
+    assert response.status_code == 409
+    assert "Stop" in response.json()["detail"]
+
+
 def test_deep_walk_settings_round_trip_and_have_sane_limits(client):
     response = client.put(
         "/api/settings", json={"deep_walk": False, "deep_walk_limit": 5000}

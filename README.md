@@ -223,11 +223,17 @@ Tick the checkbox on one or more rows (or **Select all shown**) to review in bul
 leak**, **False positive**, **Back to pending**, or **Export bundles (.zip)**, which downloads a
 single zip with one `finding-<id>/` folder per verified finding.
 
-**Clear findings** (top of the findings list) empties the list in one go, asking first: it removes
-every finding together with the screenshots and image copies saved as proof. It offers to
-**Keep the verified leaks** so evidence you have already decided on survives. Your photos, the
-site list and the images you dismissed are never touched — a dismissed image stays ignored, because
-that was a standing instruction, not a finding.
+**Clear findings** (top of the findings list) empties the list in one go, asking first: every
+finding goes, verified ones included, together with the screenshots and image copies saved as proof.
+Export a bundle first if you want a copy of a verified leak. The photos in your photo list, the site
+list and the images you dismissed stay as they are — a dismissed image stays ignored, because that
+was a standing instruction, not a finding.
+
+**Clear everything** (top of the scan page, and beside *What was found*) is the bigger broom, for
+starting over with a different photo: it removes the findings *and* the photos in the photo list
+*and* the images you dismissed, and blanks the scan report. Saved sites and settings stay, because
+those are choices about how to search rather than things a search produced. Nothing is selective in
+either case — you are asked once, and everything the button names goes.
 
 ## 5. Social media and other sources
 
@@ -822,7 +828,8 @@ the dashboard shows a **Download browser** button instead of failing at scan tim
 | `GET` / `PATCH` / `DELETE` | `/api/matches/{id}` | Read, review (`{"status": …}`) or delete a finding. |
 | `GET` | `/api/matches/{id}/evidence?kind=reference\|matched\|screenshot\|bundle` | Evidence files; `bundle` requires `verified` (409 otherwise). |
 | `GET` | `/api/matches/{id}/report` | Plain-text report + metadata JSON. |
-| `POST` | `/api/matches/clear` | `{"keep_verified": true\|false}` — empty the findings list (and its proof files); returns what went and what is left. |
+| `POST` | `/api/matches/clear` | `{"keep_verified": true\|false}` — empty the findings list (and its proof files); returns what went and what is left. The dashboard always sends `false`: clearing is all-or-nothing. |
+| `POST` | `/api/search/reset` | No body. Everything the last search produced — findings, proof, the photo list, the dismissed images, the report — so the app looks as it did before the search. Refused with `409` while a scan runs. |
 | `POST` | `/api/matches/bulk` | `{"ids": [...], "status": …}` → one verdict for many findings. |
 | `POST` | `/api/matches/bulk/export` | `{"ids": [...]}` → one zip with a `finding-<id>/` folder per verified finding (409 if none are verified). |
 | `POST` | `/api/test-pipeline` | Run the in-app engine self-test. |
