@@ -574,6 +574,41 @@ def test_the_name_track_scans_the_profiles_the_directory_lists(monkeypatch):
     )
 
 
+def test_the_named_profiles_are_scanned_before_engine_pages(monkeypatch):
+    """A parent who typed a name expects those profiles first, not last."""
+    import name_seeds
+
+    def fake_find(name, *, notes=None, settings=None):
+        return [
+            {
+                "url": f"https://www.instagram.com/emmarivera{i}/embed/",
+                "label": f"Instagram: Emma Rivera {i}",
+                "platform": "instagram",
+                "display_name": f"Emma Rivera {i}",
+            }
+            for i in range(3)
+        ]
+
+    monkeypatch.setattr(name_seeds, "find", fake_find)
+    manager = discovery.DiscoveryManager()
+    name_run = manager._name_directory("Emma Rivera")
+    engines = discovery.EngineRun(
+        "yandex",
+        "Yandex Images",
+        pages=[f"https://example.com/page{i}" for i in range(20)],
+    )
+    entries = manager._entries([name_run, engines], {}, seeds=[], cap=10)
+    assert [entry["discovered_via"] for entry in entries[:3]] == ["name"] * 3
+
+    saved = manager._entries(
+        [name_run, engines], {}, seeds=["https://www.facebook.com/barackobama"], cap=10
+    )
+    assert [entry["discovered_via"] for entry in saved[:3]] == ["name"] * 3
+    assert any(entry["discovered_via"] == "saved" for entry in saved), (
+        "a saved address still gets a slot"
+    )
+
+
 def test_the_name_track_admits_it_found_nobody(monkeypatch):
     import name_seeds
 

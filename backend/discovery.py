@@ -1053,14 +1053,10 @@ class DiscoveryManager:
         per_site = max(1, int(settings.get("max_pages_per_site", 8)))
         entries: list[dict[str, Any]] = []
         seen: set[str] = set()
-        # The places the parent chose are scanned even when the engines propose
-        # more pages than the cap allows.
-        for seed in sources_module.seed_entries(list(seeds or [])):
-            key = database.normalize_media_url(seed["url"])
-            if key in seen:
-                continue
-            seen.add(key)
-            entries.append({**seed, "discovered_via": "saved"})
+        # The profiles the name track found are what the parent asked about in
+        # this run, so they are checked before the saved list and before pages
+        # an engine happened to propose. A saved or pasted address still gets a
+        # slot: the list is capped, not truncated.
         proposed: list[dict[str, Any]] = []
         for run in runs:
             for url in [*run.pages, *run.images]:
@@ -1075,6 +1071,15 @@ class DiscoveryManager:
                         "discovered_via": run.key,
                     }
                 )
+        named = [entry for entry in proposed if entry["discovered_via"] == "name"]
+        entries.extend(named[:cap])
+        proposed = [entry for entry in proposed if entry["discovered_via"] != "name"]
+        for seed in sources_module.seed_entries(list(seeds or [])):
+            key = database.normalize_media_url(seed["url"])
+            if key in seen:
+                continue
+            seen.add(key)
+            entries.append({**seed, "discovered_via": "saved"})
         room = max(0, cap - len(entries))
         entries.extend(_spread_by_site(proposed, room, per_site))
         return entries[:cap]
