@@ -435,10 +435,15 @@ class ImageScanRequest(BaseModel):
 class ScanAllRequest(BaseModel):
     url: str | None = Field(default=None, max_length=2048)
     keywords: str | None = Field(default=None, max_length=400)
+    name: str | None = Field(default=None, max_length=120)
 
 
 class KeywordsPayload(BaseModel):
     keywords: str = Field(default="", max_length=400)
+
+
+class NamePayload(BaseModel):
+    name: str = Field(default="", max_length=120)
 
 
 class MatchReview(BaseModel):
@@ -1123,7 +1128,9 @@ def start_scan_all(
     url = _normalize_url(payload.url) if payload and payload.url else ""
     try:
         return scan_all_module.start(
-            url=url, keywords=(payload.keywords if payload else "") or ""
+            url=url,
+            keywords=(payload.keywords if payload else "") or "",
+            name=(payload.name if payload else "") or "",
         )
     except scan_all_module.ScanAllError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -1142,6 +1149,11 @@ def stop_scan_all() -> dict[str, Any]:
 @app.put("/api/scan/all/keywords")
 def save_scan_all_keywords(payload: KeywordsPayload) -> dict[str, Any]:
     return scan_all_module.save_keywords(payload.keywords)
+
+
+@app.put("/api/scan/all/name")
+def save_scan_all_name(payload: NamePayload) -> dict[str, Any]:
+    return scan_all_module.save_name(payload.name)
 
 
 # --------------------------------------------------------------------------- #

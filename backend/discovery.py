@@ -470,6 +470,10 @@ class DiscoveryRequest:
     photo_ids: list[int] | None = None
     engines: list[str] | None = None
     seed_urls: list[str] | None = None
+    # The child's name, typed by the parent. Its own track: pages that mention
+    # the name are queued beside the photo comparison, so a photo the sweep never
+    # reaches can still be found by the words around it.
+    child_name: str = ""
     # Words the parent typed (a school name, a club tag). Only these leave the
     # machine, never a photo.
     keywords: str = ""
@@ -784,6 +788,11 @@ class DiscoveryManager:
         settings: dict[str, Any],
         keywords: str,
         extra_queries: list[str] | None = None,
+        *,
+        key: str = "keywords",
+        title: str = "Keyword search across public sites",
+        query_builder: Any = None,
+        empty_note: str = "No keywords were typed, so no keyword search was made.",
     ) -> EngineRun:
         """Ask a public search engine which pages mention the parent's words.
 
@@ -793,18 +802,17 @@ class DiscoveryManager:
         engines rather than trusted on their own. Every configured engine is
         asked and the pages are merged, because they index different sites.
         """
-        run = EngineRun("keywords", "Keyword search across public sites")
-        queries = text_pivot.platform_queries(
-            keywords, limit=int(settings.get("scan_all_max_queries", 12))
-        )
+        run = EngineRun(key, title)
+        build = query_builder or text_pivot.platform_queries
+        queries = build(keywords, limit=int(settings.get("scan_all_max_queries", 12)))
         for query in extra_queries or []:
             if query not in queries:
                 queries.append(query)
         if not queries:
             run.status = "skipped"
-            run.note = "No keywords were typed, so no keyword search was made."
+            run.note = empty_note
             return run
-        self._set(current_label="Keyword search", current_url="")
+        self._set(current_label=title.split(" across")[0], current_url="")
         self.add_log(
             "info",
             f"Asking a public search engine about {plural(len(queries), 'query')} "
@@ -906,6 +914,17 @@ class DiscoveryManager:
             advisor_run, advisor_queries = self._advisor_run(settings, request.keywords)
             if advisor_run is not None:
                 runs.append(advisor_run)
+        if request.fan_out and request.child_name.strip():
+            run = self._keyword_fan_out(
+                settings,
+                request.child_name,
+                key="name",
+                title="Name search across public sites",
+                query_builder=text_pivot.name_queries,
+                empty_note="No name was typed, so no name search was made.",
+            )
+            runs.append(run)
+            self._record(run)
         if request.fan_out and request.keywords.strip():
             run = self._keyword_fan_out(
                 settings, request.keywords, extra_queries=advisor_queries

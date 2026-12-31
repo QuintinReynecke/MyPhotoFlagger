@@ -117,9 +117,11 @@ roughly 1.5 GB of disk space; every later start takes a couple of seconds.
 1. Drag photos of your child into **Step 1** on the front page (or **Choose a file**, or paste
    with `Ctrl+V`). They are indexed on this computer: a pHash, a PDQ hash and, when a face is
    found, a 512-d facial embedding. Nothing is uploaded.
-2. Optionally type a few **words that might appear with them** — a school name, a club tag, a
-   neighbourhood. Only those words are ever sent to a search engine, and the panel shows exactly
-   which searches the scan will send before you press anything.
+2. Optionally type **their name**, and a few **words that might appear with them** — a school
+   name, a club tag, a neighbourhood. The name is the second search track: pages that mention it
+   are checked as well as the pages the photo sweep reaches, because that is where a photo usually
+   ends up. Only those words are ever sent to a search engine, and the panel shows exactly which
+   searches the scan will send before you press anything.
 3. Press **Scan now** in **Step 2**.
 4. Read **What was found**: who posted it, where, the side-by-side comparison, and the confidence
    score. Mark each finding *verified leak* or *false positive*.
@@ -141,10 +143,16 @@ Step 1  add a photo   →   Step 2  scan the public web   →   What was found
    copied into `data/vault/` and indexed there — this is the reference every scan compares against,
    so it stays available next week when you scan again. The badge on the card says it plainly:
    *100% local storage: photos never leave your device.*
-2. **Optionally type the words that might appear with them.** A school, a club, a public handle.
-   KidGuard shows *the searches this scan sends* — one per platform, plus a plain web search — and
-   repeats that only words are sent. Leave the field empty and the scan only opens the pages you
-   saved.
+2. **Optionally type their name, and the words that might appear with them.** A school, a club, a
+   public handle. Two tracks run side by side: the **name search** (pages that mention the name)
+   and the **word search** (a school, a club tag). KidGuard shows *the searches this scan sends* —
+   the name and each word, once per platform, plus a plain web search — and repeats that only words
+   are sent. Leave both empty and the scan only opens the pages you saved.
+
+   The name is yours to type. KidGuard never guesses who a face belongs to: there is no local face
+   database to match a child against, and naming a child from a photograph would be a worse privacy
+   problem than the leak itself. What the name buys you is coverage — a public post by a relative,
+   a school newsletter, a club gallery, none of which a platform front page would ever show.
 3. **Press *Scan now*.** KidGuard opens, as an anonymous visitor: the platform front pages, the
    pages you saved under *More options → Saved sites*, the link you pasted, and whatever the word
    search returned. Every picture it finds is compared against your vault on this computer. The
@@ -330,7 +338,7 @@ and all of them keep the photos on your machine:
 
 | Route | What it does | What it cannot do |
 | --- | --- | --- |
-| **Words, not photos** (built into the scan) | Searches your own keywords (school, club tag, public handle) and queues the pages that come back | It never uploads a photo to a search engine |
+| **Words, not photos** (built into the scan) | Runs two text tracks beside the photo comparison: the **name** you typed, and your own keywords (school, club tag, public handle). The pages that come back are queued and scanned | It never uploads a photo to a search engine, and it never guesses a name from a face |
 | **The archived copy** (automatic, on by default) | When a walled page yields nothing, asks archive.org for its public capture of that same page and reads that instead | Only what archive.org happened to capture, and only if it captured it |
 | **Saved page** (`.html`, `.mhtml`, `.zip`) | Scores a page you saved with Ctrl+S, without any network request at all | Only what your browser saved |
 | **Paste an image address** (Watchlist scan) | Downloads that one public image and runs the same pHash and face comparison | Only the picture you point it at |
@@ -598,6 +606,13 @@ use, and nothing else ever leaves the machine.
 After installing the visual pack, vault photos are automatically re-indexed (the log line says how
 many). Its lead threshold is adjustable in the same card (70–95%, default 80%): higher is stricter.
 
+A visual lead is checked against the faces before it is shown. If both pictures contain a face that
+the quality gates could score, and that face is nowhere near the face threshold — half of it, so
+22% at the default 45% — the lead is dropped: a similar-looking photo of a different child is not
+worth your evening. Leads survive when no face could be read (that is what they are for: crops,
+screenshots, covered faces) or when the face is close enough that a turned head or a shadow could
+explain the gap.
+
 ### Keeping coverage working when sites change
 
 Social sites change their markup several times a year. KidGuard is built for that:
@@ -754,6 +769,7 @@ Stored in the local database and edited in the Scan tab (thresholds) or *Sites &
 | `max_faces_per_image` | `5` | Faces scored per image, ranked by area × detection score. |
 | `scheduler_enabled` | `false` | Run the saved-site scan and the word search on a schedule. |
 | `scheduler_interval_minutes` | `360` | How often the scheduler runs (60–10080). |
+| `child_name` | empty | The child's name, typed by the parent. Runs the name track: pages that mention the name are queued beside the photo comparison. Never inferred from a face. |
 | `text_pivot_keywords` | empty | Words the scheduler may search for (school, club tag, public handle). |
 | `text_pivot_engines` | `duckduckgo,bing` | Comma-separated list: `duckduckgo`, `bing`, `searxng` (a local instance). Every engine listed is asked and their pages are merged; one that refuses or answers a different question is skipped and reported. |
 | `max_pages_per_site` | `8` | How many pages one domain may contribute to a scan, so one site cannot fill the whole run. |
@@ -830,6 +846,7 @@ the dashboard shows a **Download browser** button instead of failing at scan tim
 | `GET` | `/api/scan/all/status` | Live state of that search (`idle` when nothing runs). |
 | `POST` | `/api/scan/all/stop` | Stop it after the current page. |
 | `GET` / `POST` | `/api/scan/all/keywords` | Read or set the words used for the text search. |
+| `PUT` | `/api/scan/all/name` | Save the child's name that drives the name track. |
 | `GET` | `/api/matches?status=…` | Findings (`all`, `pending`, `verified`, `false_positive`). |
 | `GET` / `PATCH` / `DELETE` | `/api/matches/{id}` | Read, review (`{"status": …}`) or delete a finding. |
 | `GET` | `/api/matches/{id}/evidence?kind=reference\|matched\|screenshot\|bundle` | Evidence files; `bundle` requires `verified` (409 otherwise). |

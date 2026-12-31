@@ -862,6 +862,27 @@ def _score_block(
     }
 
 
+def _face_contradicts(
+    per_entry: list[dict[str, Any]], entry_id: int, face_threshold: float
+) -> bool:
+    """True when both sides show a face and it is clearly somebody else.
+
+    A visual lead says "this looks like the same picture". That is useful for a
+    crop or a screenshot, where no face survives to be compared. It is noise when
+    the picture shows a perfectly readable face that scores nowhere near the face
+    threshold: a similar composition, a different person. Half the face threshold
+    is the line — anything above it stays a lead, because a turned or shaded face
+    of the right child can land there.
+    """
+    floor = face_threshold * 0.5
+    for row in per_entry:
+        if row.get("vault_photo_id") != entry_id:
+            continue
+        best = row.get("max_sim")
+        return best is not None and float(best) < floor
+    return False
+
+
 def match_analysis(
     analysis: ImageAnalysis,
     vault_index: Iterable[dict[str, Any]],
@@ -1034,6 +1055,7 @@ def match_analysis(
         and best_visual
         and best_visual[0] >= visual_threshold
         and analysis.visual_embedding is not None
+        and not _face_contradicts(per_entry, int(best_visual[1]["id"]), face_threshold)
     ):
         similarity, entry = best_visual
         # Leads report the score the threshold is compared against, capped below a

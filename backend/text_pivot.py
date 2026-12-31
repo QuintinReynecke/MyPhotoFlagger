@@ -131,6 +131,24 @@ def platform_queries(
     return queries[: max(1, int(limit))]
 
 
+def name_queries(
+    name: str,
+    *,
+    limit: int = 12,
+    sites: tuple[str, ...] = FAN_OUT_SITES,
+) -> list[str]:
+    """The name track: the name itself, then the name on each public platform.
+
+    This is the parent's knowledge, not a guess about a face. Nothing here
+    identifies a child from a photograph — the name is typed by the parent, and
+    only the name leaves the machine.
+    """
+    term = " ".join((name or "").split())
+    if not term:
+        return []
+    return platform_queries(term, limit=limit, sites=sites, max_keywords=1)
+
+
 def _pace() -> None:
     """Keep at most one search every few seconds."""
     global _last_query_at

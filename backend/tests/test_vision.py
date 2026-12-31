@@ -405,6 +405,89 @@ def test_visual_lead_confidence_is_the_threshold_score_it_passed():
     assert decision["confidence"] <= vision_engine.LEAD_CONFIDENCE_CAP
 
 
+def _unit(vector):
+    return vector / np.linalg.norm(vector)
+
+
+def _face_like(vector, *, box_px=220):
+    return vision_engine.Face(
+        bbox=(0.0, 0.0, box_px, box_px),
+        det_score=0.92,
+        embedding=vector,
+        model_id="test",
+        dim=len(vector),
+        quality={"passed": True, "box_px": box_px, "reasons": []},
+    )
+
+
+def _visual_entry(vector):
+    return {
+        "id": 1,
+        "phash": "0000000000000000",
+        "face_count": 1,
+        "embeddings": [{"vector": vector, "model_id": "test", "dim": len(vector)}],
+        "visual_vectors": [{"variant": "original", "vector": vector}],
+    }
+
+
+def test_a_similar_picture_of_a_different_face_is_not_a_lead():
+    """Same composition, different child: the face already settled it."""
+    rng = np.random.default_rng(21)
+    same = _unit(rng.normal(size=64).astype(np.float32))
+    stranger = _unit(rng.normal(size=64).astype(np.float32))
+    entry = _visual_entry(same)
+    analysis = vision_engine.ImageAnalysis(
+        path=FIXTURES / "face_a.jpg",
+        width=640,
+        height=640,
+        phash=0xFFFF_FFFF_FFFF_FFFF,
+        faces=[_face_like(stranger)],
+        visual_embedding=same,
+    )
+    settings = {"use_visual_leads": True, "visual_similarity_threshold": 0.8}
+    assert vision_engine.match_analysis(analysis, [entry], settings) is None
+
+
+def test_a_similar_picture_of_a_face_that_could_be_the_same_child_stays_a_lead():
+    """Halfway to the face threshold is a turned head, not a different person."""
+    rng = np.random.default_rng(23)
+    same = _unit(rng.normal(size=64).astype(np.float32))
+    orthogonal = _unit(rng.normal(size=64).astype(np.float32))
+    orthogonal -= same * float(np.dot(orthogonal, same))
+    orthogonal = _unit(orthogonal)
+    maybe = _unit(0.35 * same + np.sqrt(1 - 0.35**2) * orthogonal)
+    entry = _visual_entry(same)
+    analysis = vision_engine.ImageAnalysis(
+        path=FIXTURES / "face_a.jpg",
+        width=640,
+        height=640,
+        phash=0xFFFF_FFFF_FFFF_FFFF,
+        faces=[_face_like(maybe)],
+        visual_embedding=same,
+    )
+    settings = {"use_visual_leads": True, "visual_similarity_threshold": 0.8}
+    decision = vision_engine.match_analysis(analysis, [entry], settings)
+    assert decision is not None and decision["match_type"] == "visual"
+
+
+def test_a_similar_picture_with_no_readable_face_stays_a_lead():
+    """The lead exists for crops and screenshots, where no face survives."""
+    rng = np.random.default_rng(25)
+    same = _unit(rng.normal(size=64).astype(np.float32))
+    entry = _visual_entry(same)
+    analysis = vision_engine.ImageAnalysis(
+        path=FIXTURES / "face_a.jpg",
+        width=640,
+        height=640,
+        phash=0xFFFF_FFFF_FFFF_FFFF,
+        faces=[],
+        visual_embedding=same,
+    )
+    settings = {"use_visual_leads": True, "visual_similarity_threshold": 0.8}
+    decision = vision_engine.match_analysis(analysis, [entry], settings)
+    assert decision is not None and decision["match_type"] == "visual"
+
+
 SAMPLE_DATA = pathlib.Path(__file__).resolve().parents[1] / "sample_data"
 
 

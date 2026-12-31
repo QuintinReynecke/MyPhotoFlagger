@@ -29,12 +29,20 @@ class ScanAllError(RuntimeError):
     """Shown verbatim to the parent, so keep it a sentence they can act on."""
 
 
-def queries_preview(keywords: str, settings: dict[str, Any] | None = None) -> list[str]:
+def queries_preview(
+    keywords: str,
+    settings: dict[str, Any] | None = None,
+    *,
+    name: str = "",
+) -> list[str]:
     """The exact queries a scan would send, so the parent can see them first."""
     settings = settings or database.get_settings()
-    return text_pivot.platform_queries(
-        keywords, limit=int(settings.get("scan_all_max_queries", 12))
-    )
+    limit = int(settings.get("scan_all_max_queries", 12))
+    queries = text_pivot.name_queries(name, limit=limit) if name.strip() else []
+    for query in text_pivot.platform_queries(keywords, limit=limit):
+        if query not in queries:
+            queries.append(query)
+    return queries
 
 
 def add_url(url: str) -> dict[str, Any]:
@@ -47,7 +55,29 @@ def add_url(url: str) -> dict[str, Any]:
     return database.add_watchlist_entry(label, url, discovered_via="pasted")
 
 
-def start(*, url: str = "", keywords: str = "") -> dict[str, Any]:
+def build_request(
+    *,
+    seeds: list[str],
+    name: str,
+    keywords: str,
+    settings: dict[str, Any] | None = None,
+) -> discovery.DiscoveryRequest:
+    """The request both tracks ride in: the name search beside the photo check."""
+    settings = settings or database.get_settings()
+    name = (name or "").strip()
+    keywords = (keywords or "").strip()
+    return discovery.DiscoveryRequest(
+        engines=["expand"],
+        seed_urls=list(seeds),
+        child_name=name,
+        keywords=keywords,
+        fan_out=bool(name or keywords),
+        link_depth=int(settings.get("link_follow_depth", 2)),
+        max_pages=int(settings.get("scan_all_max_pages", 60)),
+    )
+
+
+def start(*, url: str = "", keywords: str = "", name: str = "") -> dict[str, Any]:
     """Start the one-button scan and return its live status."""
     settings = database.get_settings()
     if not database.list_vault_photos():
@@ -58,6 +88,7 @@ def start(*, url: str = "", keywords: str = "") -> dict[str, Any]:
         )
 
     keywords = (keywords or str(settings.get("text_pivot_keywords") or "")).strip()
+    name = (name or str(settings.get("child_name") or "")).strip()
     seeds = sources.scan_seeds()
     entry: dict[str, Any] | None = None
     if url:
@@ -65,13 +96,8 @@ def start(*, url: str = "", keywords: str = "") -> dict[str, Any]:
         seeds = [entry["url"], *(seed for seed in seeds if seed != entry["url"])]
 
     cleared = evidence.clear_pending_findings()
-    request = discovery.DiscoveryRequest(
-        engines=["expand"],
-        seed_urls=seeds,
-        keywords=keywords,
-        fan_out=bool(keywords),
-        link_depth=int(settings.get("link_follow_depth", 2)),
-        max_pages=int(settings.get("scan_all_max_pages", 60)),
+    request = build_request(
+        seeds=seeds, name=name, keywords=keywords, settings=settings
     )
     try:
         scan_id = discovery.discovery_manager.start(request)
@@ -81,8 +107,9 @@ def start(*, url: str = "", keywords: str = "") -> dict[str, Any]:
     return {
         "scan_id": scan_id,
         "entry": entry,
+        "name": name,
         "keywords": keywords,
-        "queries": queries_preview(keywords, settings),
+        "queries": queries_preview(keywords, settings, name=name),
         "status": discovery.discovery_manager.snapshot(),
     }
 
@@ -94,10 +121,12 @@ def status() -> dict[str, Any]:
     keywords = str(
         snapshot.get("keywords") or settings.get("text_pivot_keywords") or ""
     )
+    name = str(settings.get("child_name") or "")
     return {
         **snapshot,
+        "name": name,
         "keywords": keywords,
-        "queries": queries_preview(keywords, settings),
+        "queries": queries_preview(keywords, settings, name=name),
         "saved_sites": len(sources.roster_entries()),
         "vault_photos": len(database.list_vault_photos()),
     }
@@ -112,4 +141,22 @@ def save_keywords(keywords: str) -> dict[str, Any]:
     """Autosave the optional keyword field, so the next scan reuses it."""
     cleaned = " ".join((keywords or "").split())[:400]
     database.update_settings({"text_pivot_keywords": cleaned})
-    return {"keywords": cleaned, "queries": queries_preview(cleaned)}
+    return {
+        "keywords": cleaned,
+        "queries": queries_preview(
+            cleaned, name=str(database.get_settings().get("child_name") or "")
+        ),
+    }
+
+
+def save_name(name: str) -> dict[str, Any]:
+    """Autosave the child's name: the second track the next scan runs."""
+    cleaned = " ".join((name or "").split())[:120]
+    database.update_settings({"child_name": cleaned})
+    return {
+        "name": cleaned,
+        "queries": queries_preview(
+            str(database.get_settings().get("text_pivot_keywords") or ""),
+            name=cleaned,
+        ),
+    }

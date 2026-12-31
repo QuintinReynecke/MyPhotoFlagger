@@ -30,6 +30,12 @@ React/Vite/Tailwind dashboard. Nothing may leave the machine: no cloud APIs, no 
 - `backend/scanner.py` — `STUB_PLATFORMS`/`STUB_IMAGE_LIMIT` flag a logged-out Facebook/Instagram
   stub (fewer than 25 images) as "not a real look", counted in `login_walls` and carried into the
   scan summary, so a clamped IP never reads as a clean profile.
+- **Two discovery tracks, never one.** `child_name` drives `text_pivot.name_queries()` (the name,
+  then `name site:<platform>` for each public platform) through the same fan-out as
+  `text_pivot_keywords`; `discovery.DiscoveryRequest.child_name` and `scan_all.build_request()`
+  keep them apart, and each lands in the report as its own `EngineRun` (`key="name"` vs
+  `key="keywords"`). A name must never be inferred from a face: no local identity database exists
+  and guessing one for a child is out of scope by design.
 - **Thumbnail pages get a second look.** `_should_try_archive(...)` fires on `checked <
   STUB_IMAGE_LIMIT` *or* `thumbnails_only`, where the page loop measures that flag as "faces were
   gated out and not one was scored" (206 px Facebook thumbnails cannot pass `face_min_pixels=64`).

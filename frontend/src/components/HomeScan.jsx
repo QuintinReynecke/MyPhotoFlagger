@@ -94,6 +94,8 @@ export default function HomeScan({ onMatchFound, onOpenSavedSites }) {
   const [photos, setPhotos] = useState([]);
   const [keywords, setKeywords] = useState("");
   const [keywordsSaved, setKeywordsSaved] = useState(true);
+  const [childName, setChildName] = useState("");
+  const [nameSaved, setNameSaved] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [starting, setStarting] = useState(false);
   const [dropping, setDropping] = useState(false);
@@ -105,6 +107,8 @@ export default function HomeScan({ onMatchFound, onOpenSavedSites }) {
   const saveTimer = useRef(null);
   const runningRef = useRef(false);
   const keywordsRef = useRef("");
+  const nameRef = useRef("");
+  const nameTimer = useRef(null);
 
   const running = RUNNING.has(status?.state);
 
@@ -134,6 +138,7 @@ export default function HomeScan({ onMatchFound, onOpenSavedSites }) {
       const body = await api.get("/api/scan/all");
       setStatus(body);
       if (!keywordsRef.current) setKeywords(body.keywords || "");
+      if (!nameRef.current) setChildName(body.name || "");
       if (runningRef.current && !RUNNING.has(body.state)) {
         runningRef.current = false;
         setResultsKey((value) => value + 1);
@@ -163,6 +168,10 @@ export default function HomeScan({ onMatchFound, onOpenSavedSites }) {
   }, [keywords]);
 
   useEffect(() => {
+    nameRef.current = childName;
+  }, [childName]);
+
+  useEffect(() => {
     loadPhotos();
     loadStatus();
     loadFindings();
@@ -183,6 +192,20 @@ export default function HomeScan({ onMatchFound, onOpenSavedSites }) {
     window.addEventListener(INTAKE_EVENT, onIntake);
     return () => window.removeEventListener(INTAKE_EVENT, onIntake);
   }, [loadPhotos, loadStatus, loadFindings]);
+
+  const saveName = useCallback((value) => {
+    setChildName(value);
+    setNameSaved(false);
+    window.clearTimeout(nameTimer.current);
+    nameTimer.current = window.setTimeout(async () => {
+      try {
+        await api.put("/api/scan/all/name", { name: value });
+        setNameSaved(true);
+      } catch {
+        setNameSaved(false);
+      }
+    }, 700);
+  }, []);
 
   const saveKeywords = useCallback((value) => {
     setKeywords(value);
@@ -245,7 +268,7 @@ export default function HomeScan({ onMatchFound, onOpenSavedSites }) {
     }
     setStarting(true);
     try {
-      const body = await api.post("/api/scan/all", { keywords });
+      const body = await api.post("/api/scan/all", { keywords, name: childName });
       setStatus(body.status || null);
       runningRef.current = true;
       toast.push("Scan started. This can take a few minutes.", "success");
@@ -254,7 +277,7 @@ export default function HomeScan({ onMatchFound, onOpenSavedSites }) {
     } finally {
       setStarting(false);
     }
-  }, [keywords, photos.length, toast]);
+  }, [keywords, childName, photos.length, toast]);
 
   const stopScan = useCallback(async () => {
     try {
@@ -434,7 +457,25 @@ export default function HomeScan({ onMatchFound, onOpenSavedSites }) {
 
           <label className="mt-4 block">
             <span className="text-[12px] font-semibold text-ink">
-              Optional: words that might appear with them
+              Optional: their name, as it might appear in public
+            </span>
+            <input
+              value={childName}
+              onChange={(event) => saveName(event.target.value)}
+              placeholder="e.g. Emma Rivera"
+              className="mt-1.5 w-full rounded-xl border border-line bg-paper px-3 py-2 text-sm text-ink outline-none focus:border-brand"
+            />
+          </label>
+          <p className="mt-1.5 text-[11px] leading-snug text-ink-faint">
+            This runs a second search beside the photo: pages that mention the
+            name are checked too, because that is where a photo usually ends up.
+            The name comes from you — KidGuard never guesses who a face belongs
+            to. {nameSaved ? "Saved." : "Saving…"}
+          </p>
+
+          <label className="mt-4 block">
+            <span className="text-[12px] font-semibold text-ink">
+              Optional: other words that might appear with them
             </span>
             <input
               value={keywords}

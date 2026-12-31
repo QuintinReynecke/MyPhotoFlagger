@@ -270,6 +270,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Same-site links followed away from a saved page, so a gallery index is
     # read without turning one scan into a crawl of the whole domain.
     "link_follow_depth": 2,
+    # The child's name as it might appear in public. It drives the second search
+    # track: pages that mention the name are queued beside the photo comparison.
+    # Never inferred from a face — only the parent can supply it.
+    "child_name": "",
     # The words the parent is willing to search for: a school name, a club tag,
     # a public handle. Images are never uploaded; only these words leave.
     "text_pivot_keywords": "",

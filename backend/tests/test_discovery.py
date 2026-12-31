@@ -153,6 +153,39 @@ def test_keyword_fan_out_respects_the_limit():
     assert len(queries) == 4
 
 
+def test_the_name_track_searches_the_name_on_each_public_platform():
+    queries = text_pivot.name_queries("Emma Rivera", limit=20)
+
+    assert queries[0] == "Emma Rivera"
+    assert "Emma Rivera site:facebook.com" in queries
+    assert "Emma Rivera site:instagram.com" in queries
+    assert all("http" not in query for query in queries), "no URL is ever sent"
+
+
+def test_a_name_alone_is_enough_to_run_the_search():
+    """Typing a name must not be silently ignored when the keyword box is empty."""
+    import scan_all
+
+    request = scan_all.build_request(
+        seeds=["https://example.com"], name="Emma Rivera", keywords=""
+    )
+    assert request.child_name == "Emma Rivera"
+    assert request.fan_out is True, "the name track has to be switched on"
+    preview = scan_all.queries_preview("", name="Emma Rivera")
+    assert "Emma Rivera" in preview
+    assert "Emma Rivera site:facebook.com" in preview
+
+
+def test_no_name_means_no_name_track():
+    import scan_all
+
+    request = scan_all.build_request(
+        seeds=["https://example.com"], name="", keywords="soccer"
+    )
+    assert request.child_name == ""
+    assert "Emma Rivera" not in scan_all.queries_preview("soccer")
+
+
 def test_discovery_needs_a_vault_photo():
     manager = discovery.DiscoveryManager()
     with pytest.raises(RuntimeError, match="reference photo"):
@@ -483,6 +516,50 @@ def test_scan_all_status_previews_the_queries_it_would_send(client):
     assert status["keywords"] == "Hilltop Primary"
     assert status["state"] in {"idle", "finished"}
     assert status["queries"]
+
+
+def test_the_name_run_is_recorded_as_its_own_track(monkeypatch):
+    """The report must say which track found a page, not lump the two together."""
+    sent: list[str] = []
+
+    def fake_discover(queries, *, settings=None, limit=None):
+        sent.extend(queries)
+        return {
+            "queries": list(queries),
+            "results": [
+                {"url": "https://www.facebook.com/emma.rivera", "title": "Emma"}
+            ],
+            "errors": [],
+            "per_engine": [],
+        }
+
+    monkeypatch.setattr(text_pivot, "discover_queries", fake_discover)
+    manager = discovery.DiscoveryManager()
+    run = manager._keyword_fan_out(
+        {},
+        "Emma Rivera",
+        key="name",
+        title="Name search across public sites",
+        query_builder=text_pivot.name_queries,
+        empty_note="No name was typed, so no name search was made.",
+    )
+    assert run.key == "name"
+    assert run.name == "Name search across public sites"
+    assert "Emma Rivera site:facebook.com" in sent
+    assert run.pages == ["https://www.facebook.com/emma.rivera"]
+
+
+def test_the_name_is_saved_and_previewed_with_its_own_queries(client):
+    """The name track must be visible before a scan: the parent sees what is sent."""
+    body = client.put("/api/scan/all/name", json={"name": "Emma Rivera"}).json()
+    assert body["name"] == "Emma Rivera"
+    assert "Emma Rivera site:facebook.com" in body["queries"]
+    status = client.get("/api/scan/all").json()
+    assert status["name"] == "Emma Rivera"
+    assert "Emma Rivera" in status["queries"]
+
+    client.put("/api/scan/all/name", json={"name": "   "})
+    assert client.get("/api/scan/all").json()["name"] == ""
 
 
 def test_full_job_reports_honest_counters(gallery_site, face_a):
