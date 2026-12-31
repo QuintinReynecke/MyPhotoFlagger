@@ -786,6 +786,10 @@ PLATFORMS: dict[str, Platform] = {
 
 
 # Regional domains (pinterest.ca, tiktok.de …) share the brand but not the host.
+# These platforms answer a logged-out visitor with a login wall, so an empty
+# live view is not the end of the story: archive.org keeps public captures.
+ARCHIVE_FALLBACK = frozenset({"facebook", "instagram", "twitter"})
+
 _BRAND_LABELS = {
     "pinterest": "pinterest",
     "tiktok": "tiktok",

@@ -30,6 +30,11 @@ React/Vite/Tailwind dashboard. Nothing may leave the machine: no cloud APIs, no 
 - `backend/scanner.py` — `STUB_PLATFORMS`/`STUB_IMAGE_LIMIT` flag a logged-out Facebook/Instagram
   stub (fewer than 25 images) as "not a real look", counted in `login_walls` and carried into the
   scan summary, so a clamped IP never reads as a clean profile.
+- `backend/archive.py` — the archive.org fallback for walled pages: `snapshot_for()` finds the
+  closest capture, `media_url()` rewrites live CDN images to `/web/<stamp>im_/<orig>` (signed CDN
+  links expire in minutes; the archived copy does not), `repair_media()` re-resolves an image to its
+  own capture timestamp when the page's stamp 404s. Only `platforms.ARCHIVE_FALLBACK` platforms
+  (Facebook, Instagram, X) qualify, and the `archive_fallback` setting turns the whole route off.
 - `backend/platforms.py` — per-platform scan plans + HTML/JSON image extraction (Facebook,
   Instagram, TikTok, X, Reddit, Pinterest, YouTube, generic web), login-wall signals, account hints.
 - `backend/browser.py` — Chromium (or Camoufox) launch/context, anonymous by design: no profile

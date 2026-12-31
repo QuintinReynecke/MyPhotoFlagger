@@ -19,7 +19,7 @@ Not to Google, not to Yandex, not anywhere.
 3. [Set up in four steps](#3-set-up-in-four-steps)
 4. [Using the app](#4-using-the-app)
 5. [Social media and other sources](#5-social-media-and-other-sources)
-6. [How matching works](#6-how-matching-works)
+6. [How matching works](#6-how-matching-works) — including [the open-source stack, and what each part is allowed to see](#the-open-source-stack-and-what-each-part-is-allowed-to-see)
 7. [Evidence files and the export bundle](#7-evidence-files-and-the-export-bundle)
 8. [Settings you can change](#8-settings-you-can-change)
 9. [Manual setup for developers](#9-manual-setup-for-developers)
@@ -65,6 +65,16 @@ you remain the decision maker.
 - **No login, no session.** KidGuard never signs in, never stores cookies and never accepts a
   session file. What a logged-out visitor cannot see, it reports as a partial scan instead of
   pretending otherwise.
+- **Archived copies, when a page is walled.** If a Facebook, Instagram or X page shows nothing to a
+  logged-out visitor, the scanner asks `archive.org` (the Internet Archive, a non-profit public
+  library) whether it kept a public capture of that same page, and reads the capture instead.
+  archive.org receives the page address you asked to check — never a photo, never an account, never
+  a cookie — and the log line and the evidence bundle both say when a finding came from an archived
+  copy rather than the live page. Switch it off with `archive_fallback` in Settings if you would
+  rather nothing at all was asked of a third party.
+- **Every component is named.** [The open-source stack](#the-open-source-stack-and-what-each-part-is-allowed-to-see)
+  lists each library, its licence, and what it is allowed to see, so you can check the promise
+  against the code instead of taking it on trust.
 - Imported photos have their EXIF/GPS metadata stripped on import.
 - No analytics, no telemetry, no crash reporting.
 
@@ -309,14 +319,23 @@ activity log keeps only the real error markers (`invalid`, `suspicious`, `not fo
 
 Facebook and Instagram serve a login stub to any automated visitor. Signing the scanner into your
 account would put your account at risk and breaks their terms, so KidGuard does not do it — and it
-does not offer a session, a cookie file, or a browser extension either. Three honest routes remain,
+does not offer a session, a cookie file, or a browser extension either. Four honest routes remain,
 and all of them keep the photos on your machine:
 
 | Route | What it does | What it cannot do |
 | --- | --- | --- |
 | **Words, not photos** (built into the scan) | Searches your own keywords (school, club tag, public handle) and queues the pages that come back | It never uploads a photo to a search engine |
+| **The archived copy** (automatic, on by default) | When a walled page yields nothing, asks archive.org for its public capture of that same page and reads that instead | Only what archive.org happened to capture, and only if it captured it |
 | **Saved page** (`.html`, `.mhtml`, `.zip`) | Scores a page you saved with Ctrl+S, without any network request at all | Only what your browser saved |
 | **Paste an image address** (Watchlist scan) | Downloads that one public image and runs the same pHash and face comparison | Only the picture you point it at |
+
+The archived copy is why a Facebook or Instagram profile can be read at all without an account. It
+is not a bypass: archive.org serves the same public page to everyone, and the scanner asks for a
+page address, nothing more. Every finding that came from a capture says so — the log line reads
+`Checked the archived copy — the live page is behind a login wall`, and the page address stored with
+the finding is the archive's own timestamped URL, which cannot quietly change under you later. Turn
+the whole route off in *Sites & settings → Permission to fetch* if you would rather no third party
+was asked anything.
 
 A scan that hits a wall says so in plain words — `Login wall encountered - partial scan` — and the
 coverage report inside every evidence bundle repeats it, so a finding never claims more than it did.
@@ -583,6 +602,42 @@ Social sites change their markup several times a year. KidGuard is built for tha
   platform update. It is excluded from the default test run because it needs the internet.
 - **Two ways to reach any photo** — the public page plan and the manual “paste an image link”
   check. If one path breaks, the other still works that day.
+
+### The open-source stack, and what each part is allowed to see
+
+Every part of this app is open source and runs on your machine. Nothing here is a black box, nothing
+is a paid API, and nothing sends a photo anywhere. This table is the whole list — if a component is
+not on it, it is not in the app.
+
+| Part | What it does here | Licence | Where it runs | What it can see |
+| --- | --- | --- | --- | --- |
+| Python, FastAPI, Uvicorn | The local API server, bound to `127.0.0.1` | MIT / BSD-3-Clause | Your machine | Nothing — loopback only |
+| SQLite | The database in `data/kidguard.db` | Public domain | Your machine | Nothing |
+| React, Vite, Tailwind CSS | The dashboard | MIT | Your machine | Nothing |
+| Playwright + Chromium | Opens the public pages you asked for | Apache-2.0 / BSD-3-Clause | Your machine | The public pages you asked to scan |
+| ImageHash (pHash) | Catches resized, re-encoded, filtered copies | BSD-2-Clause | Your machine | Nothing |
+| pdqhash (Meta PDQ) | A second hash that vetoes a pHash collision | MIT | Your machine | Nothing |
+| InsightFace `buffalo_s` | Face detection and 512-dimension face embeddings | Code MIT, **weights non-commercial research** | Your machine, CPU | Nothing |
+| OpenCV YuNet + SFace | An independent second opinion on a face | Apache-2.0 | Your machine | Nothing |
+| DINOv2-small (ONNX) | Visual leads for crops and screenshots | Apache-2.0 | Your machine | Nothing |
+| yt-dlp | Walks feeds that paginate (TikTok, Pinterest) | Unlicense | Your machine | The public feed you asked for |
+| gallery-dl (separate program) | Walks image-first feeds (Instagram, Facebook photo tabs) | GPL-2.0 | Your machine, as a subprocess | The public feed you asked for |
+| trafilatura | Reads the author and site name out of a page | Apache-2.0 | Your machine | Nothing |
+| protego | Parses `robots.txt` so a scan can say what was allowed | BSD-3-Clause | Your machine | Nothing |
+| bagit | Writes evidence bundles as BagIt bags with a checksum manifest | Public domain | Your machine | Nothing |
+| opentimestamps-client | Optional: anchors a bundle fingerprint in Bitcoin | LGPL-3.0 | Your machine | A SHA-256 fingerprint, never a photo |
+| archive.org Wayback | Optional: reads the public capture of a login-walled page | Third-party public service | Their server | One page address you asked to check |
+
+Three honest footnotes:
+
+- **The face weights are the only restricted part.** InsightFace's `buffalo_s` and `buffalo_l` are
+  licensed for non-commercial research use. Everything else here — the hashes, the visual pack, all
+  the code in this repository — is permissive. `NOTICE.md` has the full detail, including the
+  SHA-256 of every model file so you can verify what you are running.
+- **gallery-dl is GPL-2.0 and is run as a separate program**, not linked into this codebase, so its
+  licence does not spread to the app. It is listed here because it is doing real work on your behalf.
+- **No component phones home.** There is no analytics, no crash reporter, no update check, no
+  licence server. The only outbound traffic is the list in [Privacy promise](#2-privacy-promise).
 
 ## 7. Evidence files and the export bundle
 

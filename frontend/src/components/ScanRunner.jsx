@@ -645,6 +645,20 @@ export default function ScanRunner({
                   of the zip leaves this machine — never a photo.
                 </p>
               </div>
+              <div className="mt-3 border-t border-line-soft pt-3">
+                <Switch
+                  checked={settings.archive_fallback !== false}
+                  onChange={(next) => updateSetting("archive_fallback", next)}
+                  label="Read archived copies when a social page is login-walled (archive.org)"
+                />
+                <p className="mt-1 text-[11px] leading-snug text-ink-faint">
+                  Facebook, Instagram and X show a login stub to a logged-out visitor.
+                  archive.org keeps public captures of the same pages; the scanner reads
+                  one when the live page gives nothing. Only the page address is sent —
+                  never a photo. Switch this off and those pages are reported as partial
+                  scans instead.
+                </p>
+              </div>
             </div>
             <details className="md:col-span-2">
               <summary className="cursor-pointer text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-faint">

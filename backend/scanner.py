@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import urlparse
 
+import archive
 import browser as browser_module
 import database
 import deepwalk
@@ -632,6 +633,47 @@ class Scanner:
             "exhausted": exhausted,
         }
 
+    @staticmethod
+    def _should_try_archive(
+        platform: platforms.Platform, attempt: platforms.Attempt, checked: int
+    ) -> bool:
+        """A handful of pictures is a stub, not a look at the profile.
+
+        Facebook and Instagram serve a logged-out visitor a preview with most of
+        the content missing. When that happens, the archived copy of the same page
+        usually holds the real thing — and its pictures are stored by archive.org,
+        so they do not expire between discovery and download.
+        """
+        return (
+            platform.key in platforms.ARCHIVE_FALLBACK
+            and attempt.tier != "archive"
+            and checked < STUB_IMAGE_LIMIT
+        )
+
+    def _archive_attempt(
+        self, entry_url: str, platform: platforms.Platform
+    ) -> platforms.Attempt | None:
+        """Last resort for a page that only shows a login wall.
+
+        archive.org keeps public captures of Facebook and Instagram pages. Opening
+        one is still reading a public page — just the copy a nonprofit preserved.
+        """
+        if platform.key not in platforms.ARCHIVE_FALLBACK:
+            return None
+        if not self.settings.get("archive_fallback", True):
+            return None
+        snapshot = archive.snapshot_for(entry_url)
+        if not snapshot:
+            return None
+        self.log(
+            "info",
+            f"{platform.name} showed nothing public — opening the archived copy "
+            f"from archive.org instead ({snapshot[:90]})",
+        )
+        return platforms.Attempt(
+            snapshot, "archive", "Archived public copy (archive.org)"
+        )
+
     def _scan_entry(self, context: Any, entry: dict[str, Any]) -> dict[str, Any]:
         label = entry.get("label") or entry.get("url", "")
         entry_url = entry.get("url", "")
@@ -692,6 +734,10 @@ class Scanner:
                         "info",
                         f"{label}: trying the {attempt.tier} view — {attempt.note}",
                     )
+                if index == len(attempts) - 1 and not checked:
+                    archived = self._archive_attempt(entry_url, platform)
+                    if archived is not None:
+                        attempts.insert(index + 1, archived)
                 wall_limits_scan = False
                 found, checked_now, message, login_wall, failed = self._scan_attempt(
                     context, entry, platform, attempt, label
@@ -712,11 +758,24 @@ class Scanner:
                     wall_limits_scan = attempt.tier in {"public", "mobile", "photos"}
                 if message:
                     messages.append(message)
+                if attempt.tier == "archive" and checked_now:
+                    messages.append(
+                        "Checked the archived copy — the live page is behind a login wall."
+                    )
                 if found:
                     success_wall = wall_limits_scan
                     break
                 if checked_now:
                     success_wall = wall_limits_scan
+                    if self._should_try_archive(platform, attempt, checked):
+                        archived = self._archive_attempt(entry_url, platform)
+                        if archived is not None:
+                            # Try it next: the page that just answered is the one
+                            # that was walled, so there is nothing to gain by
+                            # finishing its other views first.
+                            attempts.insert(index + 1, archived)
+                            time.sleep(0.6)
+                            continue
                     break
                 if index < len(attempts) - 1 and not self._stopped():
                     time.sleep(0.6)
@@ -1395,10 +1454,40 @@ class Scanner:
         path, _status = self._download_checked(context, url, page_url)
         return path
 
+    def _repair_archived(self, context: Any, url: str, page_url: str) -> Any | None:
+        """Retry an archived image against its own capture timestamp.
+
+        Only reached when the page's timestamp had nothing, and capped per scan
+        so a page full of dead links cannot turn into a run of archive.org
+        lookups.
+        """
+        if not archive.is_archived(url):
+            return None
+        budget = getattr(self, "_archive_repairs_left", 40)
+        if budget <= 0:
+            return None
+        self._archive_repairs_left = budget - 1
+        fixed = archive.repair_media(url)
+        if not fixed:
+            return None
+        try:
+            response = context.request.get(
+                fixed,
+                timeout=20_000,
+                headers={
+                    "Referer": page_url,
+                    "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+                },
+            )
+        except Exception:
+            return None
+        return response if response.ok else None
+
     def _download_checked(
         self, context: Any, url: str, page_url: str
     ) -> tuple[Path | None, int | None]:
         """Download one image and report the HTTP status, so expiry is visible."""
+        url = archive.media_url(page_url, url)
         try:
             if url.startswith("data:"):
                 header, _, payload = url.partition(",")
@@ -1416,7 +1505,10 @@ class Scanner:
                     },
                 )
                 if not response.ok:
-                    return None, int(response.status or 0)
+                    repaired = self._repair_archived(context, url, page_url)
+                    if repaired is None:
+                        return None, int(response.status or 0)
+                    response = repaired
                 content_type = (response.headers or {}).get("content-type", "").lower()
                 if content_type.startswith("image/svg"):
                     return None, None

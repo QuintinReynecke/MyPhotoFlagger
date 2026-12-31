@@ -409,6 +409,7 @@ class SettingsPatch(BaseModel):
     discovery_max_candidates: int | None = None
     robots_policy: str | None = None
     notarize_bundles: bool | None = None
+    archive_fallback: bool | None = None
     face_engine: str | None = None
     advisor_enabled: bool | None = None
     advisor_url: str | None = Field(default=None, max_length=2048)

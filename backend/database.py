@@ -226,6 +226,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # robots.txt policy: "user_initiated" fetches one page on the parent's
     # instruction and records the objection, "respect" stops, "ignore" skips the check.
     "robots_policy": "user_initiated",
+    # A walled Facebook/Instagram page can still be read from archive.org's public
+    # capture. It costs one lookup to a non-profit archive, so it ships on and can
+    # be switched off.
+    "archive_fallback": True,
     # Anchor exported bundles in Bitcoin via OpenTimestamps. Only a file digest
     # leaves the machine, never a photo.
     "notarize_bundles": True,
@@ -316,6 +320,7 @@ SETTING_CORRECTIONS: dict[str, tuple[Any, Any]] = {
     # pack, the evidence notarisation and the per-scan planning all ship on.
     "use_visual_leads": (False, True),
     "notarize_bundles": (False, True),
+    "archive_fallback": (False, True),
     "advisor_enabled": (False, True),
     "advisor_url": ("", "http://127.0.0.1:11434"),
 }
@@ -599,6 +604,7 @@ def _validated_settings(raw: dict[str, Any]) -> dict[str, Any]:
         else "user_initiated"
     )
     raw["notarize_bundles"] = bool(raw.get("notarize_bundles", True))
+    raw["archive_fallback"] = bool(raw.get("archive_fallback", True))
     raw["advisor_enabled"] = bool(raw.get("advisor_enabled", True))
     raw["advisor_url"] = str(raw.get("advisor_url") or "").strip()[:2048]
     raw["advisor_model"] = str(raw.get("advisor_model") or "").strip()[:200]
