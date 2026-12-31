@@ -71,6 +71,12 @@ function Progress({ status }) {
         {status?.images_scanned ? (
           <span>{status.images_scanned} pictures compared</span>
         ) : null}
+        {status?.images_tried > (status?.images_scanned || 0) ? (
+          <span>
+            {status.images_tried} picked up
+            {status.current_label ? ` on ${status.current_label}` : ""}
+          </span>
+        ) : null}
         {status?.matches_found ? (
           <span className="font-semibold text-brand-ink">
             {status.matches_found} possible match

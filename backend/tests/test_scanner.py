@@ -340,6 +340,23 @@ def test_image_cap_and_min_dimension_settings(site, vaulted_child):
     assert runner.outcome.images_scanned <= 1
 
 
+def test_every_picture_picked_up_is_counted_even_when_it_is_refused(
+    site, vaulted_child
+):
+    """A page of thumbnails must still show movement, not a frozen counter."""
+    entry = database.add_watchlist_entry("Thumbnails", f"{site}/index.html")
+    runner = _scan(entry, settings_override={"min_image_dimension": 4000})
+    assert runner.outcome.images_tried > 0, "candidates were picked up"
+    assert runner.outcome.images_scanned == 0, "all were too small to score"
+
+
+def test_the_page_time_budget_is_clamped():
+    settings = database.update_settings({"max_seconds_per_page": 5})
+    assert settings["max_seconds_per_page"] == 30
+    settings = database.update_settings({"max_seconds_per_page": 99999})
+    assert settings["max_seconds_per_page"] == 900
+
+
 # --------------------------------------------------------------------------- #
 # Feed walking. The discovery call is the one stub (it would hit the real
 # platform); downloading, hashing, face checks, evidence and cursors are real.

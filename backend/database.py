@@ -214,6 +214,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "min_image_dimension": 150,
     # Politeness / performance caps.
     "max_images_per_page": 120,
+    # A single page can serve hundreds of dead or tiny pictures; a time budget
+    # keeps one bad page from eating the whole scan.
+    "max_seconds_per_page": 120,
     "max_faces_per_page": 400,
     "scroll_steps": 8,
     # Walk the whole public feed (TikTok/Pinterest/Reddit and, with your own
@@ -582,6 +585,9 @@ def _validated_settings(raw: dict[str, Any]) -> dict[str, Any]:
     )
     raw["max_images_per_page"] = int(
         min(1000, max(5, int(raw.get("max_images_per_page", 120))))
+    )
+    raw["max_seconds_per_page"] = int(
+        min(900, max(30, int(raw.get("max_seconds_per_page", 120))))
     )
     raw["max_faces_per_page"] = int(
         min(1000, max(1, int(raw.get("max_faces_per_page", 400))))

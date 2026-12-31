@@ -112,6 +112,24 @@ ENGINES: tuple[Engine, ...] = (
 ENGINES_BY_KEY = {engine.key: engine for engine in ENGINES}
 
 
+def _track_notes(runs: list[EngineRun]) -> str:
+    """Say which text track never ran, so a silent zero is never mistaken for all-clear."""
+    notes = ""
+    for run in runs:
+        if run.key == "name" and run.status == "error":
+            notes += (
+                " The name search could not run: no public search engine answered "
+                "about the name just now, so the pages that mention it were not "
+                "checked — the photo track was."
+            )
+        if run.key == "keywords" and run.status == "error":
+            notes += (
+                " The public web search did not run, so only the sites you saved "
+                "and the links they lead to were checked."
+            )
+    return notes
+
+
 @dataclass
 class EngineRun:
     key: str
@@ -554,6 +572,7 @@ class DiscoveryManager:
                 scanner.pages_visited, status["pages_total"] or scanner.pages_visited
             )
             status["images_scanned"] = outcome.images_scanned
+            status["images_tried"] = outcome.images_tried
             status["matches_found"] = outcome.matches_found
             status["duplicates"] = outcome.duplicates
             status["login_walls"] = outcome.login_walls
@@ -724,19 +743,14 @@ class DiscoveryManager:
                         f" {plural(outcome.login_walls, 'site')} showed a login wall, "
                         "so only the public part was checked."
                     )
-                keyword_run = next((run for run in runs if run.key == "keywords"), None)
-                if keyword_run is not None and keyword_run.status == "error":
-                    message += (
-                        " The public web search did not run, so only the sites you "
-                        "saved and the links they lead to were checked."
-                    )
+                message += _track_notes(runs)
                 if status == "stopped":
                     message = f"Search stopped by you. {message}"
         except Exception as exc:  # pragma: no cover - defensive
             # A stop is the parent's decision, not a failure.
             if self._stop.is_set() or type(exc).__name__ == "ScanStopped":
                 status = "stopped"
-                message = "Search stopped by you."
+                message = f"Search stopped by you.{_track_notes(runs)}"
                 self.add_log("info", message)
             else:
                 status = "error"
@@ -827,8 +841,9 @@ class DiscoveryManager:
                     "info",
                     f"{item['name']}: {plural(item['results'], 'page')}.",
                 )
+        label = title.split(" across")[0]
         for error in report["errors"]:
-            self.add_log("warn", f"Keyword search: {error}")
+            self.add_log("warn", f"{label}: {error}")
         if report["errors"] and not run.pages:
             run.status = "error"
             run.note = report["errors"][0]

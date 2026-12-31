@@ -772,6 +772,7 @@ Stored in the local database and edited in the Scan tab (thresholds) or *Sites &
 | `child_name` | empty | The child's name, typed by the parent. Runs the name track: pages that mention the name are queued beside the photo comparison. Never inferred from a face. |
 | `text_pivot_keywords` | empty | Words the scheduler may search for (school, club tag, public handle). |
 | `text_pivot_engines` | `duckduckgo,bing` | Comma-separated list: `duckduckgo`, `bing`, `searxng` (a local instance). Every engine listed is asked and their pages are merged; one that refuses or answers a different question is skipped and reported. |
+| `max_seconds_per_page` | `120` | How long one page may be worked on before the scan moves on (30–900). A page serving hundreds of dead or thumbnail-sized pictures is cut short rather than allowed to eat the run. |
 | `max_pages_per_site` | `8` | How many pages one domain may contribute to a scan, so one site cannot fill the whole run. |
 | `advisor_enabled` | `true` | Ask a model on this computer where to look. See *Ask where to look* above. |
 | `advisor_url` / `advisor_model` | `http://127.0.0.1:11434` / empty | Ollama address, or an OpenAI-compatible address ending in `/v1`. Empty model name means *use whichever model is installed*. |

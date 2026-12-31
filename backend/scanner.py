@@ -325,6 +325,10 @@ def normalize_status(value: str | None) -> str:
 class ScanOutcome:
     pages_scanned: int = 0
     images_scanned: int = 0
+    # Every candidate the scan picked up, including dead links and thumbnails it
+    # refused. Without this the counter sits still while a page of expired URLs
+    # is worked through, which reads as a frozen app.
+    images_tried: int = 0
     matches_found: int = 0
     duplicates: int = 0
     login_walls: int = 0
@@ -1054,6 +1058,8 @@ class Scanner:
             page_snapshot_rel = None
             processed = 0
             found = 0
+            page_started = time.monotonic()
+            page_budget = int(self.settings.get("max_seconds_per_page", 120))
             face_budget = int(
                 self.settings.get("max_faces_per_page", DEFAULT_FACE_CHECKS)
             )
@@ -1066,7 +1072,15 @@ class Scanner:
                         f"{label}: image cap reached ({processed}), stopping this page",
                     )
                     break
+                if page_budget and time.monotonic() - page_started > page_budget:
+                    self.log(
+                        "info",
+                        f"{label}: spent {page_budget}s on this page and moved on "
+                        f"after {processed} of {len(candidates)} pictures",
+                    )
+                    break
                 processed += 1
+                self.outcome.images_tried += 1
                 result = self._process_image(
                     context,
                     candidate,

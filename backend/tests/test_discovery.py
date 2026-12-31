@@ -549,6 +549,20 @@ def test_the_name_run_is_recorded_as_its_own_track(monkeypatch):
     assert run.pages == ["https://www.facebook.com/emma.rivera"]
 
 
+def test_a_name_search_that_could_not_run_is_named_in_the_summary():
+    """A blocked engine must never read as 'all clear for the name'."""
+    runs = [
+        discovery.EngineRun("name", "Name search across public sites", status="error"),
+        discovery.EngineRun("keywords", "Keyword search across public sites"),
+    ]
+    note = discovery._track_notes(runs)
+    assert "The name search could not run" in note
+    assert "public web search did not run" not in note
+
+    quiet = discovery._track_notes([runs[1]])
+    assert quiet == "", "a healthy run says nothing extra"
+
+
 def test_the_name_is_saved_and_previewed_with_its_own_queries(client):
     """The name track must be visible before a scan: the parent sees what is sent."""
     body = client.put("/api/scan/all/name", json={"name": "Emma Rivera"}).json()
