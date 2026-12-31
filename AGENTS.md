@@ -30,12 +30,19 @@ React/Vite/Tailwind dashboard. Nothing may leave the machine: no cloud APIs, no 
 - `backend/scanner.py` — `STUB_PLATFORMS`/`STUB_IMAGE_LIMIT` flag a logged-out Facebook/Instagram
   stub (fewer than 25 images) as "not a real look", counted in `login_walls` and carried into the
   scan summary, so a clamped IP never reads as a clean profile.
-- **Two discovery tracks, never one.** `child_name` drives `text_pivot.name_queries()` (the name,
-  then `name site:<platform>` for each public platform) through the same fan-out as
-  `text_pivot_keywords`; `discovery.DiscoveryRequest.child_name` and `scan_all.build_request()`
-  keep them apart, and each lands in the report as its own `EngineRun` (`key="name"` vs
-  `key="keywords"`). A name must never be inferred from a face: no local identity database exists
-  and guessing one for a child is out of scope by design.
+- **Two discovery tracks, never one.** `child_name` drives `name_seeds.find()` and
+  `text_pivot_keywords` drives the word fan-out; `discovery.DiscoveryRequest.child_name` and
+  `scan_all.build_request()` keep them apart, and each lands in the report as its own `EngineRun`
+  (`key="name"` vs `key="keywords"`). A name must never be inferred from a face: no local identity
+  database exists and guessing one for a child is out of scope by design.
+- **The name track reads the platforms, not a search engine.** No keyless engine answers a
+  datacenter address (DuckDuckGo serves a bot check, Bing unrelated pages), so `name_seeds.py`
+  reads `facebook.com/public/<Name>` and `instagram.com/<handle>/embed/` directly. One name is
+  enough; handles are guessed (`barackobama`, `barack.obama`, `barack_`, `barack`) and accepted
+  only when the embed's display name carries every typed word. A display name equal to its handle
+  (`@oprah` → "Oprah") is a match, so strip the handle prefix only when words remain. Named
+  profiles take the first queue slots, before the saved list. `/people/<Name>/<id>/` addresses go
+  to the photo grid first — the page plugin answers them with a one-image stub.
 - **Thumbnail pages get a second look.** `_should_try_archive(...)` fires on `checked <
   STUB_IMAGE_LIMIT` *or* `thumbnails_only`, where the page loop measures that flag as "faces were
   gated out and not one was scored" (206 px Facebook thumbnails cannot pass `face_min_pixels=64`).
