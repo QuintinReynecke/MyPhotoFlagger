@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 import database
 import discovery
 import evidence
+import name_seeds
 import sources
 import text_pivot
 
@@ -35,10 +36,10 @@ def queries_preview(
     *,
     name: str = "",
 ) -> list[str]:
-    """The exact queries a scan would send, so the parent can see them first."""
+    """The exact addresses a scan would read, so the parent can see them first."""
     settings = settings or database.get_settings()
     limit = int(settings.get("scan_all_max_queries", 12))
-    queries = text_pivot.name_queries(name, limit=limit) if name.strip() else []
+    queries = name_seeds.preview(name) if name.strip() else []
     for query in text_pivot.platform_queries(keywords, limit=limit):
         if query not in queries:
             queries.append(query)

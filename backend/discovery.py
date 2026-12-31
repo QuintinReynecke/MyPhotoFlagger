@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 
 import browser as browser_module
 import database
+import name_seeds
 import paths
 import planner
 import platforms
@@ -118,9 +119,9 @@ def _track_notes(runs: list[EngineRun]) -> str:
     for run in runs:
         if run.key == "name" and run.status == "error":
             notes += (
-                " The name search could not run: no public search engine answered "
-                "about the name just now, so the pages that mention it were not "
-                "checked — the photo track was."
+                " The name search could not run: the public profile directories "
+                "could not be read just now, so the profiles that carry that name "
+                "were not checked — the photo track was."
             )
         if run.key == "keywords" and run.status == "error":
             notes += (
@@ -797,6 +798,40 @@ class DiscoveryManager:
             with self._lock:
                 self._scanner = None
 
+    def _name_directory(self, name: str) -> EngineRun:
+        """The name track: public profiles that carry the name the parent typed.
+
+        No search engine, because they refuse this machine and a bare first name
+        drowns in strangers. The platforms publish their own directories, and
+        every entry is checked against the display name before it is scanned.
+        """
+        run = EngineRun("name", "Name search: public profiles")
+        notes: list[str] = []
+        self._set(current_label="Name search", current_url="")
+        try:
+            seeds = name_seeds.find(name, notes=notes)
+        except Exception as exc:
+            run.status = "error"
+            run.note = f"The profile directories could not be read: {exc}"
+            self.add_log("warn", f"Name search: {run.note}")
+            return run
+        for note in notes:
+            self.add_log("info", f"Name search: {note}")
+        if not seeds:
+            run.status = "empty"
+            run.note = " ".join(notes) or "No public profile carries that name."
+            return run
+        run.pages = [seed["url"] for seed in seeds]
+        run.labels = {seed["url"]: seed["label"] for seed in seeds}
+        run.status = "ok"
+        run.note = " ".join(notes)
+        self.add_log(
+            "info",
+            f"Name search: {len(seeds)} public profile(s) carry the name "
+            f"{name!r} — their public pictures are checked below.",
+        )
+        return run
+
     def _keyword_fan_out(
         self,
         settings: dict[str, Any],
@@ -930,14 +965,7 @@ class DiscoveryManager:
             if advisor_run is not None:
                 runs.append(advisor_run)
         if request.fan_out and request.child_name.strip():
-            run = self._keyword_fan_out(
-                settings,
-                request.child_name,
-                key="name",
-                title="Name search across public sites",
-                query_builder=text_pivot.name_queries,
-                empty_note="No name was typed, so no name search was made.",
-            )
+            run = self._name_directory(request.child_name)
             runs.append(run)
             self._record(run)
         if request.fan_out and request.keywords.strip():

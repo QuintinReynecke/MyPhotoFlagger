@@ -153,13 +153,14 @@ def test_keyword_fan_out_respects_the_limit():
     assert len(queries) == 4
 
 
-def test_the_name_track_searches_the_name_on_each_public_platform():
-    queries = text_pivot.name_queries("Emma Rivera", limit=20)
+def test_the_name_track_reads_the_public_directories_not_a_search_engine():
+    import scan_all
 
-    assert queries[0] == "Emma Rivera"
-    assert "Emma Rivera site:facebook.com" in queries
-    assert "Emma Rivera site:instagram.com" in queries
-    assert all("http" not in query for query in queries), "no URL is ever sent"
+    addresses = scan_all.queries_preview("", name="Emma Rivera")
+
+    assert addresses[0] == "www.facebook.com/public/Emma-Rivera"
+    assert "www.instagram.com/emmarivera/embed/" in addresses
+    assert all("http" not in address for address in addresses)
 
 
 def test_a_name_alone_is_enough_to_run_the_search():
@@ -172,8 +173,7 @@ def test_a_name_alone_is_enough_to_run_the_search():
     assert request.child_name == "Emma Rivera"
     assert request.fan_out is True, "the name track has to be switched on"
     preview = scan_all.queries_preview("", name="Emma Rivera")
-    assert "Emma Rivera" in preview
-    assert "Emma Rivera site:facebook.com" in preview
+    assert "www.facebook.com/public/Emma-Rivera" in preview
 
 
 def test_no_name_means_no_name_track():
@@ -538,21 +538,62 @@ def test_the_name_run_is_recorded_as_its_own_track(monkeypatch):
     run = manager._keyword_fan_out(
         {},
         "Emma Rivera",
-        key="name",
-        title="Name search across public sites",
-        query_builder=text_pivot.name_queries,
-        empty_note="No name was typed, so no name search was made.",
+        key="keywords",
+        title="Keyword search across public sites",
+        query_builder=text_pivot.platform_queries,
+        empty_note="No words were typed, so no word search was made.",
     )
-    assert run.key == "name"
-    assert run.name == "Name search across public sites"
+    assert run.key == "keywords"
     assert "Emma Rivera site:facebook.com" in sent
     assert run.pages == ["https://www.facebook.com/emma.rivera"]
+
+
+def test_the_name_track_scans_the_profiles_the_directory_lists(monkeypatch):
+    """The name track hands the found profiles to the picture scan."""
+    import name_seeds
+
+    def fake_find(name, *, notes=None, settings=None):
+        return [
+            {
+                "url": "https://www.instagram.com/emmarivera/embed/",
+                "label": "Instagram: Emma Rivera (@emmarivera)",
+                "platform": "instagram",
+                "display_name": "Emma Rivera",
+            }
+        ]
+
+    monkeypatch.setattr(name_seeds, "find", fake_find)
+    manager = discovery.DiscoveryManager()
+    run = manager._name_directory("Emma Rivera")
+
+    assert run.key == "name"
+    assert run.status == "ok"
+    assert run.pages == ["https://www.instagram.com/emmarivera/embed/"]
+    assert run.labels["https://www.instagram.com/emmarivera/embed/"].startswith(
+        "Instagram: Emma Rivera"
+    )
+
+
+def test_the_name_track_admits_it_found_nobody(monkeypatch):
+    import name_seeds
+
+    def fake_find(name, *, notes=None, settings=None):
+        if notes is not None:
+            notes.append("Facebook listed nobody named 'Zzqxjwv'.")
+        return []
+
+    monkeypatch.setattr(name_seeds, "find", fake_find)
+    run = discovery.DiscoveryManager()._name_directory("Zzqxjwv")
+
+    assert run.status == "empty"
+    assert run.pages == []
+    assert "listed nobody" in run.note
 
 
 def test_a_name_search_that_could_not_run_is_named_in_the_summary():
     """A blocked engine must never read as 'all clear for the name'."""
     runs = [
-        discovery.EngineRun("name", "Name search across public sites", status="error"),
+        discovery.EngineRun("name", "Name search: public profiles", status="error"),
         discovery.EngineRun("keywords", "Keyword search across public sites"),
     ]
     note = discovery._track_notes(runs)
@@ -567,10 +608,11 @@ def test_the_name_is_saved_and_previewed_with_its_own_queries(client):
     """The name track must be visible before a scan: the parent sees what is sent."""
     body = client.put("/api/scan/all/name", json={"name": "Emma Rivera"}).json()
     assert body["name"] == "Emma Rivera"
-    assert "Emma Rivera site:facebook.com" in body["queries"]
+    assert "www.facebook.com/public/Emma-Rivera" in body["queries"]
+    assert "www.instagram.com/emmarivera/embed/" in body["queries"]
     status = client.get("/api/scan/all").json()
     assert status["name"] == "Emma Rivera"
-    assert "Emma Rivera" in status["queries"]
+    assert "www.facebook.com/public/Emma-Rivera" in status["queries"]
 
     client.put("/api/scan/all/name", json={"name": "   "})
     assert client.get("/api/scan/all").json()["name"] == ""
