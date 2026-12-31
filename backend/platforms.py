@@ -527,6 +527,18 @@ def _facebook_plan(url: str) -> list[Attempt]:
             Attempt(url, "public", "Original post page"),
         ]
 
+    if path.startswith("/people/"):
+        # A profile found in the people directory. The page plugin is for Pages
+        # and returns a one-image stub here, so the grid is read directly: a
+        # logged-out visitor does see the photo grid on this address.
+        base = f"https://www.facebook.com{path.rstrip('/')}"
+        return [
+            Attempt(
+                f"{base}?sk=photos", "photos", "Public photo grid (no login needed)"
+            ),
+            Attempt(base, "public", "Original profile page"),
+        ]
+
     attempts: list[Attempt] = list(_facebook_photo_attempts(url))
     page_plugin = "https://www.facebook.com/plugins/page.php?" + urlencode(
         {

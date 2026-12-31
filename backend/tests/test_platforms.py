@@ -277,3 +277,22 @@ def test_proven_tiers_move_to_the_front():
     assert next(attempt.tier for attempt in ranked) == "json"
     assert {attempt.url for attempt in ranked} == {attempt.url for attempt in default}
     assert len(ranked) == len(default)
+
+
+def test_a_profile_found_by_name_is_read_as_a_photo_grid():
+    """The people directory hands back /people/<Name>/<id>/ addresses.
+
+    The page plugin returns a one-image stub for those, so the grid has to be
+    the first thing read — otherwise a named profile looks empty.
+    """
+    import platforms
+
+    url = "https://www.facebook.com/people/Emma-Rivera/pfbid0abc/?sk=photos"
+    attempts = platforms.plan(url)
+
+    assert (
+        attempts[0].url
+        == "https://www.facebook.com/people/Emma-Rivera/pfbid0abc?sk=photos"
+    )
+    assert attempts[0].tier == "photos"
+    assert all("plugins/page" not in attempt.url for attempt in attempts)
