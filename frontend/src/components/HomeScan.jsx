@@ -550,8 +550,8 @@ export default function HomeScan({ onMatchFound, onOpenSavedSites }) {
           {queries.length ? (
             <details className="mt-3 rounded-xl border border-line-soft bg-paper-deep/40 px-3 py-2">
               <summary className="cursor-pointer text-[11px] font-semibold text-ink-soft">
-                The {queries.length} search{queries.length === 1 ? "" : "es"} this
-                scan sends (words only)
+                The {queries.length} place{queries.length === 1 ? "" : "s"} this
+                scan reads (a name and words only — never a photo)
               </summary>
               <ul className="mt-1.5 space-y-0.5">
                 {queries.map((query) => (
