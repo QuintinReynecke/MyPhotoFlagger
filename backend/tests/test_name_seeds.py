@@ -71,3 +71,26 @@ def test_a_gone_or_private_instagram_page_is_refused():
 def test_a_name_with_no_letters_asks_for_nothing():
     assert name_seeds.name_tokens("   ") == []
     assert name_seeds.handle_candidates("!!!") == []
+
+
+def test_an_account_named_like_its_handle_is_still_a_match():
+    """@oprah renders as "oprah\\nOprah\\n22M followers" — dropping the handle
+    must not drop the person with it."""
+    import name_seeds
+
+    body = "oprah\nOprah\n22M followers\n\xa0•\xa0\n1,740 posts\nView full profile on Instagram"
+    account = name_seeds.parse_instagram_embed(body, "oprah", ["oprah"])
+
+    assert account is not None
+    assert account["display_name"] == "Oprah"
+    assert account["url"] == "https://www.instagram.com/oprah/embed/"
+
+
+def test_a_handle_stacked_above_a_full_name_is_stripped():
+    import name_seeds
+
+    body = "barackobama Barack Obama\n135M followers\nView full profile on Instagram"
+    account = name_seeds.parse_instagram_embed(body, "barackobama", ["barack"])
+
+    assert account is not None
+    assert account["display_name"] == "Barack Obama"

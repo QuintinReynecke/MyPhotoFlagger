@@ -144,9 +144,11 @@ def parse_instagram_embed(
         return None
     match = _EMBED_NAME.search(body)
     display = " ".join(match.group("name").split()) if match else ""
-    # The embed view prints the handle before the display name; drop it.
+    # The embed view can print the handle on its own line above the display
+    # name, in which case both lines arrive as one name. Drop the handle only
+    # when something else is left: an account called "Oprah" must survive.
     words = display.split()
-    if words and words[0].lower() == handle.lower():
+    if len(words) > 1 and words[0].lower() == handle.lower():
         display = " ".join(words[1:])
     if not display or not display_matches(display, tokens):
         return None
