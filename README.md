@@ -118,10 +118,12 @@ roughly 1.5 GB of disk space; every later start takes a couple of seconds.
    with `Ctrl+V`). They are indexed on this computer: a pHash, a PDQ hash and, when a face is
    found, a 512-d facial embedding. Nothing is uploaded.
 2. Optionally type **their name**, and a few **words that might appear with them** — a school
-   name, a club tag, a neighbourhood. The name is the second search track: pages that mention it
-   are checked as well as the pages the photo sweep reaches, because that is where a photo usually
-   ends up. Only those words are ever sent to a search engine, and the panel shows exactly which
-   searches the scan will send before you press anything.
+   name, a club tag, a neighbourhood. The name is the second search track: the public profiles
+   that carry that name are opened as well as the pages the photo sweep reaches, because that is
+   where a photo usually ends up. One name is enough — Facebook's people directory and Instagram's
+   public embeds are read directly, so no search engine has to answer. Only the name and those
+   words are ever sent anywhere, and the panel shows exactly which addresses the scan will read
+   before you press anything.
 3. Press **Scan now** in **Step 2**.
 4. Read **What was found**: who posted it, where, the side-by-side comparison, and the confidence
    score. Mark each finding *verified leak* or *false positive*.
@@ -144,10 +146,18 @@ Step 1  add a photo   →   Step 2  scan the public web   →   What was found
    so it stays available next week when you scan again. The badge on the card says it plainly:
    *100% local storage: photos never leave your device.*
 2. **Optionally type their name, and the words that might appear with them.** A school, a club, a
-   public handle. Two tracks run side by side: the **name search** (pages that mention the name)
-   and the **word search** (a school, a club tag). KidGuard shows *the searches this scan sends* —
-   the name and each word, once per platform, plus a plain web search — and repeats that only words
-   are sent. Leave both empty and the scan only opens the pages you saved.
+   public handle. Two tracks run side by side: the **name search** (the public profiles that carry
+   that name) and the **word search** (a school, a club tag). KidGuard shows *the addresses this
+   scan reads* — the profiles Facebook lists for the name, and the Instagram handles the name
+   suggests — and repeats that only words are sent. Leave both empty and the scan only opens the
+   pages you saved.
+
+   One name is enough; a surname is not required. Facebook and Instagram publish directories a
+   logged-out visitor can read, so the name is looked up in those instead of being handed to a
+   search engine: no engine has to answer, and the profiles found are scanned first, before the
+   platform front pages. A name only decides *which profiles* to open — the picture comparison
+   still has to agree before anything is called a match, so a common name costs a wasted page,
+   never a wrong accusation.
 
    The name is yours to type. KidGuard never guesses who a face belongs to: there is no local face
    database to match a child against, and naming a child from a photograph would be a worse privacy
